@@ -64,3 +64,16 @@ class ReportTest(unittest.TestCase):
 
     def test_cancelled(self):
         self.assertTrue(render_result(request(status="cancelled", error="승인 안 함"), []).startswith("# 취소"))
+
+    def test_dropped_claims_are_listed_once(self):
+        data = {"claims": CLAIMS[:2], "dropped": [CLAIMS[1], CLAIMS[2]]}
+        text = render_result(request(kind="research"), [step(0, mode="research", data=data)])
+        self.assertEqual(text.count("주장B"), 1)
+        self.assertIn("주장C", text)
+
+    def test_cut_context_is_labeled(self):
+        self.assertIn("자료 일부만 사용", render_result(request(), [step(data={"context_cut": True})]))
+
+    def test_file_actions_stay_visible_before_text(self):
+        text = render_result(request(kind="files"), [step(0, mode="files", result="이동 a → b"), step(1)])
+        self.assertIn("이동 a → b", text)

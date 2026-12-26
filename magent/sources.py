@@ -30,6 +30,8 @@ class _Blocked(Exception):
 def is_public_address(ip: str) -> bool:
     address = ipaddress.ip_address(ip.split("%")[0])
     if address.version == 6:
+        if address.is_site_local or address in ipaddress.ip_network("::/96"):
+            return False
         nat64 = ipaddress.ip_network("64:ff9b::/96")
         inner = address.ipv4_mapped or address.sixtofour
         if address in nat64:
@@ -88,7 +90,7 @@ def _get(url, resolve, open_connection, timeout, deadline):
         while len(data) < MAX_BYTES:
             if time.monotonic() > deadline:
                 raise _Blocked("응답이 너무 느립니다")
-            part = response.read(min(65536, MAX_BYTES - len(data)))
+            part = response.read1(min(65536, MAX_BYTES - len(data)))
             if not part:
                 break
             data += part
@@ -108,10 +110,13 @@ def _to_text(content_type: str, data: bytes) -> str:
             return data.decode("utf-8", "replace").strip()
     if kind not in HTML_TYPES:
         raise _Blocked(f"읽을 수 없는 형식입니다({kind})")
-    soup = BeautifulSoup(data, "html.parser", from_encoding=charset)
-    for tag in soup(["script", "style", "noscript", "template"]):
-        tag.decompose()
-    return soup.get_text(" ", strip=True)
+    try:
+        soup = BeautifulSoup(data, "html.parser", from_encoding=charset)
+        for tag in soup(["script", "style", "noscript", "template"]):
+            tag.decompose()
+        return soup.get_text(" ", strip=True)
+    except Exception as e:  # 깨진 마크업에 파서가 내는 예외는 종류가 정해져 있지 않다
+        raise _Blocked(f"본문을 해석할 수 없습니다({type(e).__name__})") from None
 
 
 def fetch_text(url: str, *, resolve=socket.getaddrinfo, open_connection=None, timeout: float = 15) -> SourcePage:

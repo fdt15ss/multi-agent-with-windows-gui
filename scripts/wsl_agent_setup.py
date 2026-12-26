@@ -81,9 +81,10 @@ def hermes(keys):
     profile_env = PROFILE / ".env"
     old = profile_env.read_text(encoding="utf-8") if profile_env.exists() else ""
     write_private(profile_env, old.rstrip("\n") + f"\nAPI_SERVER_KEY={keys['hermes']}\n")
+    # 도구 제한을 먼저 쓴다. 반대 순서로 중간에 멈추면 평소 도구가 API로 열릴 수 있다.
+    write_private(config, config_text.replace(marker, marker + "  api_server: [web]\n"))
     write_private(env, env_text.rstrip("\n") + "\n\n# magent\nAPI_SERVER_ENABLED=true\nAPI_SERVER_HOST=127.0.0.1\n"
                   f"API_SERVER_PORT=8642\nAPI_SERVER_KEY={keys['hermes_default']}\n")
-    write_private(config, config_text.replace(marker, marker + "  api_server: [web]\n"))
     print(run("hermes", "-p", "default", "gateway", "restart")[-600:])
 
 
@@ -93,6 +94,7 @@ def rollback_hermes(_keys):
         backups = sorted(HERMES.glob(f"{name}.before-magent-*"))
         if not backups:
             sys.exit(f"{name} 백업이 없습니다.")
+        shutil.copy2(HERMES / name, HERMES / f"{name}.before-rollback-{time.strftime('%Y%m%d-%H%M%S')}")
         shutil.copy2(backups[-1], HERMES / name)
     if PROFILE.exists():
         run("hermes", "profile", "delete", "magent", "-y")

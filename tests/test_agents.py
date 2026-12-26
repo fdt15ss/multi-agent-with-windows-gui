@@ -76,3 +76,11 @@ class AgentsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://10.0.0.1:1"}), make_client() as client:
             self.assertFalse(client.trust_env)
             self.assertFalse(client.follow_redirects)
+
+    def test_cut_off_answer_is_failure(self):
+        body = {"choices": [{"message": {"content": "중간까지"}, "finish_reason": "length"}]}
+        self.assertFalse(self.ask(httpx.Response(200, json=body)).ok)
+
+    def test_lone_surrogates_are_replaced(self):
+        body = b'{"choices":[{"message":{"content":"a\\ud800b"}}]}'
+        self.ask(httpx.Response(200, content=body)).text.encode("utf-8")

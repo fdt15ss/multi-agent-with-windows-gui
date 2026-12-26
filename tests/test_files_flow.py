@@ -125,3 +125,49 @@ class FilesFlowTest(FlowCase):
         self.files("a.pdf")
         self.go(propose(act("write", dst="메모.md", content="줄1\n\x1b[2J줄2")), PASS, answers=[False])
         self.assertNotIn("\x1b", "\n".join(self.ui.messages))
+
+    def test_attachment_guides_the_proposal(self):
+        self.files("a.pdf")
+        rules = self.dir / "rules.md"
+        rules.write_text("규칙: PDF는 서류함으로", encoding="utf-8")
+        self.run_flow("규칙대로 정리", Options(files=(str(rules),), dir=str(self.root)),
+                      openclaw=[FILES, propose(), PASS])
+        self.assertIn("서류함으로", self.openclaw.prompts[1])
+        self.assertIn("서류함으로", self.openclaw.prompts[2])
+
+    def test_text_after_files_is_kept(self):
+        self.files("a.pdf")
+        status = self.run_flow("정리하고 안내문 써줘", Options(dir=str(self.root)), answers=[True], openclaw=[
+            plan("files", "text", kind="files"), propose(act("move", "a.pdf", "b.pdf")), PASS, "안내문", PASS])
+        self.assertEqual(status, "done")
+        self.assertEqual([s.mode for s in self.store.steps(self.rid)], ["files", "text"])
+
+    def test_unused_folder_is_reported(self):
+        self.run_flow("설명해줘", Options(dir=str(self.root)), openclaw=[plan("text"), "답", PASS])
+        self.assertIn("파일 작업", self.store.steps(self.rid)[0].data["notice"])
+
+    def test_decomposed_korean_names_are_matched(self):
+        import unicodedata
+        name = unicodedata.normalize("NFD", "보고서.pdf")
+        self.files(name)
+        self.assertEqual(self.go(propose(act("move", "보고서.pdf", "새이름.pdf")), PASS, answers=[True]), "done")
+
+    def test_undo_marks_request(self):
+        self.files("a.pdf")
+        self.go(propose(act("move", "a.pdf", "b.pdf")), PASS, answers=[True])
+        self.orch.undo(self.rid)
+        request = self.store.get(self.rid)
+        self.assertEqual(request.status, "cancelled")
+        self.assertIn("되돌렸습니다", request.error)
+
+    def test_undo_closes_request_stopped_before_first_action(self):
+        self.files("a.pdf")
+        with mock.patch.object(actions, "_expected_hash", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.go(propose(act("move", "a.pdf", "1")), PASS, answers=[True])
+        self.assertEqual(self.orch.undo(self.rid), [])
+        self.assertEqual(self.store.get(self.rid).status, "cancelled")
+
+    def test_long_new_file_says_it_is_shortened(self):
+        self.files("a.pdf")
+        self.go(propose(act("write", dst="메모.md", content="가" * 5000)), PASS, answers=[False])
+        self.assertIn("앞 2,000자만 표시", "\n".join(self.ui.messages))

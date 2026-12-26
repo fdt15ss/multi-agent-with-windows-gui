@@ -67,7 +67,7 @@ class _Claim(BaseModel):
 
 
 class _Claims(BaseModel):
-    claims: list[_Claim] = Field(min_length=1, max_length=8)
+    claims: list[_Claim] = Field(max_length=8)
 
 
 class _Verdict(BaseModel):
@@ -125,8 +125,11 @@ def parse_review(text: str) -> Review:
     return Review(review.verdict == "pass", review.reason.strip())
 
 
-def parse_claims(text: str) -> list[Claim]:
-    return [Claim(c.text, c.url, c.quote) for c in _parse(_Claims, text).claims]
+def parse_claims(text: str, allow_empty: bool = False) -> list[Claim]:
+    claims = [Claim(c.text, c.url, c.quote) for c in _parse(_Claims, text).claims]
+    if not claims and not allow_empty:
+        raise FormatError("주장이 하나도 없습니다")
+    return claims
 
 
 def parse_verdict(text: str) -> str:
@@ -231,7 +234,7 @@ def verdict_prompt(claim: Claim, excerpt: str) -> str:
         JSON_ONLY, '{"verdict":"확인|의심|근거 없음"}')
 
 
-def files_prompt(request: str, entries: list[dict], folders: list[str], feedback: str = "") -> str:
+def files_prompt(request: str, entries: list[dict], folders: list[str], context: str = "", feedback: str = "") -> str:
     listing = "\n".join(json.dumps(e, ensure_ascii=False) for e in entries)
     return _join(
         "폴더의 파일을 의뢰대로 정리하는 작업 목록을 제안한다. 직접 실행하지 않는다.",
@@ -239,7 +242,7 @@ def files_prompt(request: str, entries: list[dict], folders: list[str], feedback
         "- 새 폴더는 그 안으로 옮기기 전에 mkdir로 만든다. 이미 있는 폴더는 다시 만들지 않는다\n"
         "- 의뢰에 없으면 파일 이름을 바꾸지 않는다. 삭제와 덮어쓰기는 할 수 없다\n"
         "- 옮길 필요가 없는 파일은 목록에 넣지 않는다",
-        f"의뢰:\n{request}",
+        f"의뢰:\n{request}", context and "[첨부 자료]\n" + _data(context),
         _data(_join("[이미 있거나 만들 폴더]\n" + ("\n".join(folders) or "없음"), "[파일]\n" + listing)),
         _feedback(feedback), JSON_ONLY,
         '{"actions":[{"op":"mkdir","dst":"문서"},{"op":"move","src":"a.pdf","dst":"문서/a.pdf"},'

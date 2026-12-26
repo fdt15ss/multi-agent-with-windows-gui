@@ -26,11 +26,18 @@ def to_markdown(claims: list[Claim]) -> str:
     return "\n".join(f"- {c.text} (출처: {c.url})" for c in claims)
 
 
+# 한글이나 문장 부호가 URL에 바로 붙는 경우가 많아 거기서 끊는다.
+_URL = re.compile(r"https?://[^\s<>\[\]()\"'`|\\\u1100-\u11ff\u3000-\u303f\u3130-\u318f\uac00-\ud7a3\uff00-\uffef“”‘’…]+")
+
+
+def _urls(text: str) -> set[str]:
+    return {u.rstrip(".,;:!?*_/") for u in _URL.findall(text)}
+
+
 def citation_problem(text: str, confirmed: set[str]) -> str:
     """본문이 확인된 출처만 쓰는지 검사한다. 문제가 없으면 빈 문자열."""
-    found = {u.rstrip(".,;:!?*_") for u in re.findall(r"https?://[^\s<>\[\]()\"'`|]+", text)}
-    known = {re.match(r"[^\s<>\[\]()\"'`|]+", u).group().rstrip(".,;:!?*_") for u in confirmed}
-    if unknown := sorted(found - known):
+    found = _urls(text)
+    if unknown := sorted(found - _urls(" ".join(confirmed))):
         return "확인된 출처가 아닌 URL이 있습니다. 확인된 주장의 URL만 쓰세요: " + ", ".join(unknown)
     if not found:
         return "출처 URL이 없습니다. 각 사실 뒤에 확인된 주장의 URL을 쓰세요."

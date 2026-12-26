@@ -34,7 +34,7 @@ USAGE = """사용법:
 
 class ConsoleUI:
     def say(self, message: str) -> None:
-        print(message, flush=True)
+        print(printable(message, keep="\n\t"), flush=True)
 
     def confirm(self, question: str) -> bool:
         try:
@@ -88,6 +88,8 @@ def _parse(argv: list[str]):
     files = [Path(f).absolute() for f in args.file]
     for path in files:
         read_attachment(path)
+    if args.dir is not None and not args.dir.strip():
+        raise InputError("--dir에 폴더 경로를 적어 주세요.")
     folder = Path(args.dir).resolve() if args.dir else None
     if folder and not folder.is_dir():
         raise InputError(f"폴더를 찾을 수 없습니다: {folder}")
@@ -116,10 +118,17 @@ def _show(store, ui, rid, results_dir) -> int:
         errors = sum(not c["ok"] for c in mine)
         ui.say(f"{name} 호출 {len(mine)}건, 오류 {errors}건, {sum(c['seconds'] for c in mine):.0f}초")
     _show_actions(store, ui, rid)
-    path = results_dir / rid / "result.md"
-    if path.exists():
-        ui.say(f"결과: {path}")
+    if request.status in ("done", "failed", "cancelled"):
+        _save_result(store, ui, rid, results_dir)
     return 0
+
+
+def _save_result(store, ui, rid, results_dir) -> None:
+    try:
+        ui.say(f"결과 문서: {write_result(results_dir, store.get(rid), store.steps(rid))}")
+    except OSError as e:
+        ui.say(f"결과 문서를 저장하지 못했습니다({e.strerror}). "
+               f"문제를 해결한 뒤 `magent show {rid}`를 실행하면 다시 저장합니다.")
 
 
 def _show_actions(store, ui, rid) -> None:
@@ -140,11 +149,12 @@ def _resume_problem(store, ui, rid) -> bool:
     return status != "running"
 
 
-def _undo(orchestrator, ui, rid) -> int:
+def _undo(orchestrator, store, ui, rid, results_dir) -> int:
     problems = orchestrator.undo(rid)
     for p in problems:
         ui.say(f"되돌리지 못함 — {printable(p)}")
     ui.say("일부를 되돌리지 못했습니다." if problems else "모두 되돌렸습니다.")
+    _save_result(store, ui, rid, results_dir)
     return 1 if problems else 0
 
 
@@ -152,14 +162,17 @@ def _execute(orchestrator, store, ui, rid, results_dir) -> int:
     try:
         status = orchestrator.execute(rid)
     except KeyboardInterrupt:
-        ui.say(f"\n중단했습니다. 이어서 하려면 `magent resume {rid}`를 실행하세요.")
+        if store.get(rid).status == "applying":
+            ui.say(f"\n파일 작업 중에 중단했습니다. 되돌리려면 `magent undo {rid}`를 실행하세요.")
+        else:
+            ui.say(f"\n중단했습니다. 이어서 하려면 `magent resume {rid}`를 실행하세요.")
         return 130
     request, steps = store.get(rid), store.steps(rid)
-    path = write_result(results_dir, request, steps)
     done = [s for s in steps if s.status == "done"]
     if status == "done" and done:
         ui.say("\n" + clip(done[-1].result, 3000) + "\n")
-    ui.say({"done": f"완료: {path}"}.get(status, f"{STATUS[status]}: {request.error}\n기록: {path}"))
+    ui.say(f"{STATUS[status]}: {rid}" + (f" — {request.error}" if request.error else ""))
+    _save_result(store, ui, rid, results_dir)
     return 0 if status == "done" else 1
 
 
@@ -209,7 +222,7 @@ def main(argv: list[str], *, data_dir: Path | None = None, results_dir: Path | N
             orchestrator = Orchestrator(store, hermes, openclaw, ui, SqliteSaver(db),
                                         check_hermes=lambda: problems(True), trash_dir=data_dir / "trash")
             if command == "undo":
-                return _undo(orchestrator, ui, value)
+                return _undo(orchestrator, store, ui, value, results_dir)
             if problem := problems(False):
                 ui.say(problem)
                 return 1
@@ -220,3 +233,8 @@ def main(argv: list[str], *, data_dir: Path | None = None, results_dir: Path | N
         except (InputError, ConfigError) as e:
             ui.say(str(e))
         return 1
+
+
+def run() -> None:
+    """설치된 magent 명령의 진입점. cmd를 거치면 여러 줄 인자가 잘리므로 실행 파일로 제공한다."""
+    sys.exit(main(sys.argv[1:]))

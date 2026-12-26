@@ -21,6 +21,8 @@ from .research import CONFIRMED, MAX_CLAIMS, UNREACHABLE, citation_problem, to_m
 if TYPE_CHECKING:
     from .orchestrator import Orchestrator
 
+SHOWN = 2000  # 승인 화면에 보여줄 새 파일 내용의 길이
+
 
 class State(TypedDict, total=False):
     request_id: str
@@ -32,23 +34,24 @@ class State(TypedDict, total=False):
     failure: str
 
 
-def printable(text: str) -> str:
+def printable(text: str, keep: str = "") -> str:
     """화면을 조작할 수 있는 제어 문자를 눈에 보이는 표기로 바꾼다."""
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+    return "".join(c if c.isprintable() or c in keep else repr(c)[1:-1] for c in text)
 
 
 def describe(rows) -> list[str]:
     lines = []
     for r in rows:
+        shown = r.content if len(r.content) <= SHOWN else r.content[:SHOWN] + f" … (앞 {SHOWN:,}자만 표시)"
         text = {"mkdir": f"새 폴더  {r.dst}", "move": f"이동  {r.src}  →  {r.dst}",
                 "copy": f"복사  {r.src}  →  {r.dst}",
-                "write": f"새 파일  {r.dst} ({len(r.content)}자): {clip(r.content, 200)}"}[r.op]
+                "write": f"새 파일  {r.dst} ({len(r.content):,}자): {shown}"}[r.op]
         lines.append("- " + printable(text))
     return lines
 
 
 def build_graph(o: Orchestrator, checkpointer):
-    from .orchestrator import REVIEW_CONTEXT_LIMIT, REVIEW_RESULT_LIMIT, AgentUnavailable, StepFailed
+    from .orchestrator import CONTEXT_LIMIT, REVIEW_RESULT_LIMIT, AgentUnavailable, StepFailed
 
     builder = StateGraph(State)
 
@@ -121,7 +124,7 @@ def build_graph(o: Orchestrator, checkpointer):
         local = request.visibility != "public" or state.get("use_openclaw")
         agent = o.openclaw if local else o.hermes
         o.ui.say(f"  {'재작업' if state['attempt'] else '작업'}: {agent.name}")
-        prompt = prompts.work_prompt(request.text, now.goal, o.context_for(request, now.index),
+        prompt = prompts.work_prompt(request.text, now.goal, o.context_for(request, now),
                                      state.get("feedback", ""))
         try:
             draft = o.ask(request.id, now.index, agent, "work", prompt, prompts.parse_text)
@@ -150,7 +153,7 @@ def build_graph(o: Orchestrator, checkpointer):
             verdict = Review(False, problem)
         else:
             verdict = o.ask(request.id, now.index, o.openclaw, "review", prompts.review_prompt(
-                request.text, now.goal, clip(o.context_for(request, now.index), REVIEW_CONTEXT_LIMIT),
+                request.text, now.goal, clip(o.context_for(request, now), CONTEXT_LIMIT),
                 clip(draft, REVIEW_RESULT_LIMIT)), prompts.parse_review)
         if len(draft) > REVIEW_RESULT_LIMIT:
             now.data["partial_review"] = True
@@ -169,9 +172,18 @@ def build_graph(o: Orchestrator, checkpointer):
         request, now = current(state)
         o.ui.say(f"  {'재조사' if state['attempt'] else '조사'}: hermes")
         kept = [c for c in now.data.get("claims", ()) if c["verdict"] == CONFIRMED]
-        found = o.ask(request.id, now.index, o.hermes, "research", prompts.claims_prompt(
-            request.text, now.goal, o.context_for(request, now.index), state.get("feedback", "")),
-            prompts.parse_claims)
+        prompt = prompts.claims_prompt(request.text, now.goal, o.context_for(request, now), state.get("feedback", ""))
+        try:
+            found = o.ask(request.id, now.index, o.hermes, "research", prompt,
+                          lambda text: prompts.parse_claims(text, allow_empty=bool(kept)))
+        except (AgentUnavailable, FormatError) as e:
+            if not kept:
+                raise
+            o.ui.say(f"  재조사하지 못해 확인된 주장만 씁니다. {e}")
+            found = []
+        # 버리는 주장도 결과 문서에 남겨 사용자가 볼 수 있게 한다.
+        now.data["dropped"] = now.data.get("dropped", []) + [
+            c for c in now.data.get("claims", ()) if c["verdict"] and c["verdict"] != CONFIRMED]
         now.data["claims"] = (kept + [asdict(c) for c in found])[:MAX_CLAIMS]
         now.worker = o.hermes.name
         o.store.update_step(request.id, now)
@@ -234,6 +246,8 @@ def build_graph(o: Orchestrator, checkpointer):
     def apply(state):
         request, now = current(state)
         rows = o.store.actions(request.id)
+        if any(r.status not in ("planned", "done") for r in rows):
+            raise StepFailed("이미 되돌렸거나 중간에 끊긴 파일 작업이라 다시 실행하지 않습니다.")
         if any(r.status != "done" for r in rows):
             o.store.update(request.id, status="applying")
             try:

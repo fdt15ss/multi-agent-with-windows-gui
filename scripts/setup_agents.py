@@ -29,6 +29,8 @@ def main() -> int:
     keys = {name: secrets.token_hex(32) for name in ("openclaw", "hermes", "hermes_default")}
     done = subprocess.run(["wsl.exe", "-d", DISTRO, "--exec", "python3", "-c", code, action],
                           input=json.dumps(keys).encode())
+    if done.returncode and action == "hermes":
+        print("준비가 중간에 멈췄습니다. 백업했다는 안내가 나왔다면 rollback-hermes를 실행해 되돌리세요.")
     if done.returncode or action not in SERVERS:
         return done.returncode
     raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {"distro": DISTRO}

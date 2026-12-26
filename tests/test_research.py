@@ -1,7 +1,7 @@
 import json
 
 from magent.prompts import Claim
-from magent.research import verify_claims
+from magent.research import citation_problem, verify_claims
 from magent.sources import SourcePage
 from magent.store import Options
 from tests.test_orchestrator import DOWN, PASS, PUBLIC, FlowCase, plan
@@ -74,3 +74,19 @@ class ResearchTest(FlowCase):
     def test_text_after_research_without_any_source_fails(self):
         both = plan("research", "text", kind="research")
         self.assertEqual(self.go([claims("A"), "출처 없는 글", "출처 없는 글"], [both, OK]), "failed")
+
+    def test_empty_rework_keeps_confirmed_claims(self):
+        self.assertEqual(self.go([claims("A", "B"), '{"claims":[]}'], [RESEARCH, OK, BAD]), "done")
+        step = self.store.steps(self.rid)[0]
+        self.assertIn("주장A", step.result)
+        self.assertEqual([c["text"] for c in step.data["dropped"]], ["주장B"])
+
+    def test_outage_during_rework_keeps_confirmed_claims(self):
+        self.assertEqual(self.go([claims("A", "B"), DOWN, DOWN], [RESEARCH, OK, BAD]), "done")
+
+    def test_citation_next_to_korean_text(self):
+        known = {"https://a.com/x"}
+        for text in ("https://a.com/x에서", "(https://a.com/x)", "https://a.com/x。", "https://a.com/x/", "<https://a.com/x>,"):
+            with self.subTest(text):
+                self.assertEqual(citation_problem(text, known), "")
+        self.assertTrue(citation_problem("https://a.com/xy", known))

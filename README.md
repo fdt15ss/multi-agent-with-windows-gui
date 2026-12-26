@@ -9,17 +9,23 @@ PowerShell에서 이 폴더를 기준으로 실행합니다.
 
 | 명령 | 역할 |
 |---|---|
-| `.\magent "로컬 LLM 실행 도구 3개를 비교해줘"` | 웹 조사와 출처 확인 |
-| `.\magent "회의록으로 정리해줘" --file 메모.md` | 첨부 문서 정리. `--file`은 여러 번 쓸 수 있음 |
-| `.\magent "종류별로 정리해줘" --dir D:\다운로드` | 파일 정리. 실행 전에 전체 목록을 보여주고 승인을 받음 |
-| `.\magent "의뢰" --private` | 외부 모델에 보내지 않고 처리 |
-| `.\magent list` | 지난 의뢰 |
-| `.\magent show 번호` | 진행 기록과 에이전트 호출 수 |
-| `.\magent resume 번호` | 중단된 의뢰를 이어서 처리 |
-| `.\magent undo 번호` | 파일 작업 되돌리기 |
-| `.\magent doctor` | 서버 연결, 인증, 도구 제한 점검 |
+| `uv run magent "로컬 LLM 실행 도구 3개를 비교해줘"` | 웹 조사와 출처 확인 |
+| `uv run magent "회의록으로 정리해줘" --file 메모.md` | 첨부 문서 정리. `--file`은 여러 번 쓸 수 있음 |
+| `uv run magent "종류별로 정리해줘" --dir D:\다운로드` | 파일 정리. 실행 전에 전체 목록을 보여주고 승인을 받음 |
+| `uv run magent "의뢰" --private` | 외부 모델에 보내지 않고 처리 |
+| `uv run magent list` | 지난 의뢰 |
+| `uv run magent show 번호` | 진행 기록과 에이전트 호출 수 |
+| `uv run magent resume 번호` | 중단된 의뢰를 이어서 처리 |
+| `uv run magent undo 번호` | 파일 작업 되돌리기 |
+| `uv run magent doctor` | 서버 연결, 인증, 도구 제한 점검 |
 
 결과는 `results\번호\result.md`에 저장됩니다.
+
+다른 폴더에서도 `magent "의뢰"`로 쓰려면 이 폴더에서 한 번만 실행하세요. 사용자 명령 폴더에 `magent`가 등록되고, `uv tool uninstall magent`로 지울 수 있습니다.
+
+```powershell
+uv tool install --editable .
+```
 
 ## 개인정보
 
@@ -44,7 +50,7 @@ Windows, `uv`, WSL의 `multi-agent` 배포판에 설치된 Hermes와 OpenClaw, O
 uv sync
 uv run python scripts/setup_agents.py openclaw
 uv run python scripts/setup_agents.py hermes
-.\magent doctor
+uv run magent doctor
 ```
 
 - `openclaw`는 평소 서버(18789)와 별개로 도구를 모두 막은 서버를 19789 포트에 등록합니다.
@@ -59,7 +65,7 @@ Hermes를 백업한 설정으로 되돌리고 `magent` 프로필을 지웁니다
 uv run python scripts/setup_agents.py rollback-hermes
 ```
 
-전용 OpenClaw 서버의 등록을 해제합니다.
+전용 OpenClaw 서버의 등록을 해제합니다. 다시 설치하려면 WSL의 `~/.openclaw-magent` 폴더도 지워야 합니다. 이 폴더에는 지금까지 의뢰한 내용의 기록이 들어 있습니다.
 
 ```powershell
 wsl -d multi-agent -- bash -lc "openclaw --profile magent gateway uninstall"

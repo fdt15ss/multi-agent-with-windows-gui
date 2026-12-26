@@ -163,3 +163,46 @@ class CliTest(unittest.TestCase):
     def test_internal_key_error_is_not_reported_as_unknown_id(self):
         with mock.patch("magent.cli.Orchestrator.execute", side_effect=KeyError("bug")), self.assertRaises(KeyError):
             self.run_main("a")
+
+    def test_empty_dir_is_rejected(self):
+        self.assertEqual(self.run_main("a", "--dir", ""), 2)
+
+    def test_answer_survives_unwritable_results(self):
+        (self.dir / "results").write_text("파일", encoding="utf-8")
+        self.assertEqual(self.run_main("a", hermes=["귀한 답"], openclaw=[PUBLIC, plan("text"), PASS]), 0)
+        self.assertIn("귀한 답", self.output())
+        self.assertIn("저장하지 못했습니다", self.output())
+        (self.dir / "results").unlink()
+        self.run_main("list")
+        self.assertEqual(self.run_main("show", self.output().split()[0]), 0)
+        self.assertIn("귀한 답", self.result())
+
+    def test_interrupt_during_file_work_suggests_undo(self):
+        from tests.test_actions import act
+        from tests.test_files_flow import FILES, propose
+        root = self.dir / "root"
+        root.mkdir()
+        (root / "a.pdf").write_text("a", encoding="utf-8")
+        with mock.patch("magent.actions.os.rename", side_effect=KeyboardInterrupt):
+            code = self.run_main("정리", "--dir", str(root), answers=[True],
+                                 openclaw=[FILES, propose(act("move", "a.pdf", "b.pdf")), PASS])
+        self.assertEqual(code, 130)
+        self.assertIn("magent undo", self.output())
+        self.assertNotIn("magent resume", self.output())
+
+    def test_undo_rewrites_result(self):
+        from tests.test_actions import act
+        from tests.test_files_flow import FILES, propose
+        root = self.dir / "root"
+        root.mkdir()
+        (root / "a.pdf").write_text("a", encoding="utf-8")
+        self.run_main("정리", "--dir", str(root), answers=[True],
+                      openclaw=[FILES, propose(act("move", "a.pdf", "b.pdf")), PASS])
+        self.run_main("list")
+        self.assertEqual(self.run_main("undo", self.output().split()[0]), 0)
+        self.assertTrue(self.result().startswith("# 취소"))
+
+    def test_console_output_hides_control_characters(self):
+        with mock.patch("builtins.print") as printed:
+            ConsoleUI().say("줄1\n\x1b[2J줄2")
+        self.assertEqual(printed.call_args.args[0], "줄1\n\\x1b[2J줄2")

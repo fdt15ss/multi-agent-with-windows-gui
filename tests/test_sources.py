@@ -14,7 +14,7 @@ class Reply:
     def getheader(self, name, default=None):
         return self.headers.get(name.lower(), default)
 
-    def read(self, n):
+    def read1(self, n):
         part, self.body = self.body[:n], self.body[n:]
         self.read_bytes += len(part)
         return part
@@ -120,3 +120,10 @@ class SourcesTest(unittest.TestCase):
 
     def test_excerpt_without_match_uses_start(self):
         self.assertTrue(excerpt("시작" + "가" * 9000, "없음").startswith("시작"))
+
+    def test_malformed_markup_is_not_a_crash(self):
+        self.assertFalse(self.fetch(page("<![foo[x]]>")).ok)
+
+    def test_blocks_old_ipv6_forms(self):
+        for ip in ("::127.0.0.1", "::7f00:1", "fec0::1"):
+            self.assertFalse(is_public_address(ip))

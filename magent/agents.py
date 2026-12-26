@@ -55,9 +55,14 @@ class _Agent:
             code = response.status_code
             return failed(f"{self.name} 서버 오류(HTTP {code})", code == 429 or code >= 500)
         try:
-            text = response.json()["choices"][0]["message"]["content"].strip()
+            choice = response.json()["choices"][0]
+            # 짝이 맞지 않는 서로게이트는 저장이나 출력에서 오류를 내므로 바꾼다.
+            text = choice["message"]["content"].strip().encode("utf-8", "replace").decode("utf-8")
+            cut = choice.get("finish_reason") == "length"
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             return failed(f"{self.name} 응답 형식을 읽을 수 없습니다")
+        if cut:
+            return failed(f"{self.name} 응답이 길이 제한으로 중간에 잘렸습니다")
         if not text:
             return failed(f"{self.name} 응답이 비어 있습니다", True)
         return AgentResult(True, text, "", time.monotonic() - started)

@@ -1,6 +1,7 @@
 """의뢰 시작과 재개, 질문 전달, 에이전트 호출과 기록."""
 import json
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -20,8 +21,7 @@ from .store import Options, Request, Step, Store
 
 CONTEXT_LIMIT = 12000
 PREVIOUS_LIMIT = 6000
-REVIEW_RESULT_LIMIT = 5000
-REVIEW_CONTEXT_LIMIT = 7000
+REVIEW_RESULT_LIMIT = 6000
 BATCH = 40
 
 
@@ -60,15 +60,16 @@ class Orchestrator:
 
     def execute(self, request_id: str) -> str:
         """새 의뢰를 시작하거나 중단된 의뢰를 이어서 실행하고 최종 상태를 반환한다."""
-        if self.store.get(request_id).status == "applying":
-            return "applying"  # 파일 작업이 중간에 끊겼다. 자동으로 이어가지 않는다.
+        status = self.store.get(request_id).status
+        if status != "running":
+            return status  # 끝났거나, 파일 작업이 중간에 끊겨 자동으로 이어가면 안 되는 의뢰
         config = {"configurable": {"thread_id": request_id}, "recursion_limit": 500}
         # 추적이 켜지면 비공개 의뢰가 외부로 나갈 수 있으므로 환경 변수와 상관없이 끈다.
         with tracing_context(enabled=False):
             state = self.graph.get_state(config)
-            if state.values and not state.next:
-                return self.store.get(request_id).status
-            payload = None if state.next else {"request_id": request_id, "index": 0, "attempt": 0}
+            # 노드가 끝난 직후 꺼지면 next가 비어 보이므로, 시작한 적이 있으면 항상 이어서 실행한다.
+            started = state.next or state.values
+            payload = None if started else {"request_id": request_id, "index": 0, "attempt": 0}
             while True:
                 out = self.graph.invoke(payload, config, durability="sync")
                 pending = (out or {}).get("__interrupt__")
@@ -80,14 +81,15 @@ class Orchestrator:
         """파일 작업을 되돌리고, 되돌리지 못한 항목의 안내문을 반환한다."""
         request = self.store.get(request_id)
         rows = self.store.actions(request_id)
-        if not any(r.status in ("done", "applying") for r in rows):
+        if request.status != "applying" and not any(r.status in ("done", "applying") for r in rows):
             raise InputError("되돌릴 파일 작업이 없습니다.")
         if not Path(request.options.dir).is_dir():
             raise InputError(f"폴더를 찾을 수 없습니다: {request.options.dir}")
         problems = actions.undo(Path(request.options.dir), rows, self.trash_dir / request_id,
                                 lambda seq, **f: self.store.update_action(request_id, seq, **f))
-        if request.status == "applying":
-            self.store.update(request_id, status="failed", error="파일 작업이 중간에 끊겨 되돌렸습니다.")
+        # 되돌린 의뢰를 resume이 다시 실행하지 않도록 끝난 상태로 바꾼다.
+        self.store.update(request_id, status="cancelled", error=(
+            "파일 작업 일부를 되돌리지 못했습니다." if problems else "파일 작업을 되돌렸습니다."))
         return problems
 
     def _answer(self, ask: dict) -> bool:
@@ -143,16 +145,19 @@ class Orchestrator:
                         prompts.visibility_prompt(request.text), prompts.parse_visibility)
 
     def load_context(self, request: Request) -> str:
-        parts = []
-        for name in request.options.files:
-            path = Path(name)
-            chunks = split_text(read_attachment(path), CHUNK)
-            if len(chunks) > 1:
-                self.ui.say(f"[첨부] {path.name}: {len(chunks)}개로 나눠 요약합니다.")
-                chunks = [self.ask(request.id, None, self.openclaw, "summary",
-                                   prompts.summary_prompt(c), prompts.parse_text) for c in chunks]
-            parts.append(f"# {path.name}\n" + "\n\n".join(chunks))
-        return "\n\n".join(parts)
+        """첨부를 읽는다. 합쳐서 한도를 넘으면 한도에 들어올 때까지 로컬 모델로 요약한다."""
+        texts = {f"{i}. {Path(name).name}": read_attachment(Path(name))
+                 for i, name in enumerate(request.options.files, 1)}
+        for _ in range(3):
+            joined = "\n\n".join(f"# {name}\n{text}" for name, text in texts.items())
+            if len(joined) <= CONTEXT_LIMIT:
+                return joined
+            chunks = {name: split_text(text, CHUNK) for name, text in texts.items()}
+            self.ui.say(f"[첨부] 길어서 {sum(map(len, chunks.values()))}개로 나눠 요약합니다.")
+            texts = {name: "\n\n".join(self.ask(request.id, None, self.openclaw, "summary",
+                                                prompts.summary_prompt(c), prompts.parse_text) for c in parts)
+                     for name, parts in chunks.items()}
+        return "\n\n".join(f"# {name}\n{text}" for name, text in texts.items())
 
     def make_plan(self, request_id: str) -> None:
         request = self.store.get(request_id)
@@ -166,7 +171,11 @@ class Orchestrator:
             kind, steps = "other", [Step(0, request.text, "files" if options.dir else "text")]
         wants_files = kind == "files" or any(s.mode == "files" for s in steps)
         if options.dir and wants_files:
-            kind, steps = "files", [Step(0, request.text, "files")]
+            # 파일 작업은 한 단계로 합치고, 그 뒤에 이어지는 글쓰기는 남긴다.
+            last = max((s.index for s in steps if s.mode == "files"), default=len(steps))
+            after = [s.goal for s in steps if s.index > last]
+            kind, steps = "files", [Step(0, request.text, "files"),
+                                    *(Step(i, goal, "text") for i, goal in enumerate(after, 1))]
         elif wants_files:
             raise StepFailed("파일을 정리하려면 `--dir 폴더경로`로 작업할 폴더를 지정해 주세요.")
         elif private and (kind == "research" or any(s.mode == "research" for s in steps)):
@@ -177,44 +186,63 @@ class Orchestrator:
             self.ui.say(steps[0].data["notice"])
         elif kind == "research" and all(s.mode != "research" for s in steps):
             steps[0].mode = "research"
+        if options.dir and kind != "files":
+            note = "지정한 폴더에는 파일 작업을 하지 않았습니다."
+            steps[0].data["notice"] = " ".join(filter(None, [steps[0].data.get("notice"), note]))
+            self.ui.say(note)
         self.store.save_steps(request_id, steps)
         self.store.update(request_id, kind=kind)
 
-    def context_for(self, request: Request, index: int) -> str:
-        """첨부와 이전 단계의 결과를 합쳐 CONTEXT_LIMIT 안으로 줄인다."""
-        done = [s for s in self.store.steps(request.id) if s.index < index]
-        previous = clip("\n\n".join(f"# 이전 단계: {clip(s.goal, 200)}\n{s.result}" for s in done), PREVIOUS_LIMIT)
+    def context_for(self, request: Request, step: Step) -> str:
+        """첨부와 이전 단계의 결과를 합친다. 한도를 넘어 잘리면 단계에 표시하고 알린다."""
+        done = [s for s in self.store.steps(request.id) if s.index < step.index]
+        room, parts, cut = PREVIOUS_LIMIT, [], False
+        for s in reversed(done):  # 최근 결과를 먼저 담는다
+            text = f"# 이전 단계: {clip(s.goal, 200)}\n{s.result}"
+            part = clip(text, room) if room > 300 else ""
+            cut |= part != text
+            room -= len(part)
+            parts.insert(0, part)
         if any(s.mode == "research" for s in done):
-            previous += "\n\n위 조사 결과 중 확인된 주장만 쓰고, 각 사실 뒤에 출처 URL을 그대로 유지한다."
-        room = CONTEXT_LIMIT - len(previous) - 2
-        return "\n\n".join(p for p in (clip(request.context or "", room), previous) if p)
+            parts.append("위 조사 결과 중 확인된 주장만 쓰고, 각 사실 뒤에 출처 URL을 그대로 유지한다.")
+        previous = "\n\n".join(filter(None, parts))
+        attached = clip(request.context or "", CONTEXT_LIMIT - len(previous) - 2)
+        cut |= attached != (request.context or "")
+        if cut and not step.data.get("context_cut"):
+            step.data["context_cut"] = True
+            self.ui.say("  자료가 길어 일부만 사용합니다.")
+        return "\n\n".join(filter(None, [attached, previous]))
 
     def propose(self, request: Request, step: Step, feedback: str) -> tuple[list, str]:
         """파일 작업을 묶음별로 제안받아 검수하고 합친다. (작업 목록, 문제)를 반환한다."""
         root = Path(request.options.dir)
         entries = list_entries(root)
-        allowed = {e["name"].casefold() for e in entries}
+        context = request.context or ""
+        # 자모가 분리된(NFD) 이름을 모델이 합쳐서 답해도 실제 이름을 찾는다.
+        real = {unicodedata.normalize("NFC", e["name"]).casefold(): e["name"] for e in entries}
         folders = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
         merged, problems = [], []
         for at in range(0, len(entries), BATCH):
             batch = entries[at:at + BATCH]
             raw = self.ask(request.id, step.index, self.openclaw, "propose",
-                           prompts.files_prompt(request.text, batch, folders, feedback), prompts.parse_actions)
+                           prompts.files_prompt(request.text, batch, folders, context, feedback), prompts.parse_actions)
             listing = "\n".join(json.dumps(e, ensure_ascii=False) for e in batch)
             result = "\n".join(json.dumps(a, ensure_ascii=False) for a in raw) or "바꿀 파일 없음"
             if len(result) > REVIEW_RESULT_LIMIT:
                 step.data["partial_review"] = True
             review = self.ask(request.id, step.index, self.openclaw, "review", prompts.review_prompt(
                 request.text, "폴더의 파일을 옮기거나 정리하는 작업 목록 제안(아직 실행하지 않음)",
-                clip(listing, REVIEW_CONTEXT_LIMIT), clip(result, REVIEW_RESULT_LIMIT)), prompts.parse_review)
+                clip("\n\n".join(filter(None, [listing, context])), CONTEXT_LIMIT), clip(result, REVIEW_RESULT_LIMIT)), prompts.parse_review)
             if not review.passed:
                 problems.append(review.reason)
             merged += raw
             folders += [a["dst"].strip("/\\") for a in raw if a["op"] == "mkdir" and a["dst"] not in folders]
         for a in merged:
-            name = a["src"].removeprefix("./").casefold()
-            if a["op"] in ("move", "copy") and name not in allowed:
-                problems.append(f"목록에 없는 파일입니다: {a['src']}")
+            if a["op"] in ("move", "copy"):
+                name = real.get(unicodedata.normalize("NFC", a["src"].removeprefix("./")).casefold())
+                if name is None:
+                    problems.append(f"목록에 없는 파일입니다: {a['src']}")
+                a["src"] = name or a["src"]
         try:
             rows = actions.validate(root, merged)
         except (actions.ActionError, OSError) as e:

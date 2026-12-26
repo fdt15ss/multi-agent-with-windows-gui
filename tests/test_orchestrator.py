@@ -213,5 +213,31 @@ class OrchestratorTest(FlowCase):
     def test_context_is_limited(self):
         self.run_flow(hermes=["가" * 50000, "나" * 50000], openclaw=[PUBLIC, plan("text", "text"), PASS, PASS])
         self.assertLess(len(self.hermes.prompts[1]), 14000)
-        self.assertLess(max(map(len, self.openclaw.prompts)), 14000)
+        self.assertLess(max(map(len, self.openclaw.prompts)), 20000)
         self.assertTrue(self.store.steps(self.rid)[0].data["partial_review"])
+
+    def attach(self, *texts):
+        paths = []
+        for i, text in enumerate(texts):
+            paths.append(self.dir / f"f{i}.md")
+            paths[-1].write_text(text, encoding="utf-8")
+        return tuple(map(str, paths))
+
+    def test_several_attachments_over_the_limit_are_summarized(self):
+        files = self.attach("가" * 9000, "나" * 9000, "다" * 9000)
+        self.run_flow(options=Options(files=files), openclaw=["요약A", "요약B", "요약C", plan("text"), "결과", PASS])
+        work = self.openclaw.prompts[4]
+        for word in ("요약A", "요약B", "요약C"):
+            self.assertIn(word, work)
+
+    def test_long_summaries_are_summarized_again(self):
+        files = self.attach("가" * 30000)
+        self.run_flow(options=Options(files=files),
+                      openclaw=["나" * 7000, "나" * 7000, "나" * 7000, "짧게1", "짧게2", "짧게3", plan("text"), "결과", PASS])
+        self.assertIn("짧게3", self.store.get(self.rid).context)
+
+    def test_newest_previous_result_is_kept_and_cut_is_reported(self):
+        self.run_flow(hermes=["가" * 9000, "둘째 결과", "셋째"],
+                      openclaw=[PUBLIC, plan("text", "text", "text"), PASS, PASS, PASS])
+        self.assertIn("둘째 결과", self.hermes.prompts[2])
+        self.assertTrue(self.store.steps(self.rid)[2].data["context_cut"])
