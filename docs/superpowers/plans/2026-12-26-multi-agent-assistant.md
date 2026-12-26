@@ -4,9 +4,9 @@
 
 **Goal:** 의뢰를 터미널에서 받아 Hermes와 OpenClaw가 나눠 처리하고 검수한 결과를 돌려주는 `magent`를 만든다.
 
-**Architecture:** 일반 Python 프로그램이 순서, 재시도, 승인을 통제하고 두 에이전트는 WSL에서 도구를 제한한 API 서버로 실행하고 Windows에서 HTTP로 호출한다. 에이전트는 텍스트와 JSON만 돌려주며, 파일 변경은 프로그램이 검사와 승인을 거쳐 직접 한다. 진행 상태는 SQLite에 저장해 재개한다.
+**Architecture:** LangGraph 그래프가 순서, 재시도, 승인을 통제하고 두 에이전트는 WSL에서 도구를 제한한 API 서버로 실행하고 Windows에서 HTTP로 호출한다. 에이전트는 텍스트와 JSON만 돌려주며, 파일 변경은 프로그램이 검사와 승인을 거쳐 직접 한다. 진행 위치는 LangGraph 체크포인트에, 결과와 기록은 SQLite에 저장해 재개한다.
 
-**Tech Stack:** Python 3.12, `uv`, `httpx`, `pydantic` 2, `beautifulsoup4`, `pytest`, SQLite, Hermes v0.22.5, OpenClaw 2026.12.21
+**Tech Stack:** Python 3.12, `uv`, `langgraph` 1, `langgraph-checkpoint-sqlite`, `httpx`, `pydantic` 2, `beautifulsoup4`, `pytest`, SQLite, Hermes v0.22.5, OpenClaw 2026.12.21
 
 **Spec:** `docs/superpowers/specs/2026-12-26-multi-agent-assistant-design.md`
 
@@ -16,6 +16,7 @@
 - Python 3.12와 `uv`를 쓴다. `pyproject.toml`, `.python-version`, `uv.lock`, `.venv`는 이미 준비돼 있다. 패키지가 더 필요하면 이유를 커밋 메시지에 적고 `uv add`로 추가한다.
 - 에이전트는 HTTP API로만 호출한다. `wsl.exe`는 서버 준비, 점검, 배포판 깨우기에만 쓴다.
 - Hermes 서버에는 `web` 도구만 있고, OpenClaw 서버에는 도구가 없어야 한다.
+- 순서와 분기는 그래프 코드로 고정한다. 사용자 질문은 다른 작업이 없는 별도 노드의 `interrupt`로 한다. LangSmith 추적은 항상 끈다.
 - API 키를 화면, 로그, 기록, 저장소에 남기지 않는다.
 - 평소 Hermes 설정은 사용자의 명시적 승인과 백업 없이 바꾸지 않는다.
 - 비공개 의뢰는 어떤 실패 경로에서도 Hermes를 호출하지 않는다. 웹 조사도 하지 않는다.
@@ -49,7 +50,8 @@
 | `magent/prompts.py` | 프롬프트와 응답 검사 |
 | `magent/policy.py` | 공개 여부 규칙 |
 | `magent/inputs.py` | 첨부 읽기, 나누기, 폴더 목록 |
-| `magent/orchestrator.py` | 전체 흐름, 재시도, 재개 |
+| `magent/graph.py` | LangGraph 노드와 분기 |
+| `magent/orchestrator.py` | 의뢰 시작, 재개, 질문 전달, 재시도, 호출 기록 |
 | `magent/research.py` | 주장 검증 |
 | `magent/sources.py` | 안전한 URL 본문 읽기 |
 | `magent/actions.py` | 파일 작업 검사, 실행, 되돌리기 |
@@ -269,7 +271,7 @@ def test_clip_marks_truncation(self):
 
 ### Task 4: 공개 여부와 기본 처리 흐름
 
-**Files:** Create `magent/policy.py`, `magent/orchestrator.py`, `tests/test_policy.py`, `tests/test_orchestrator.py`; Modify `tests/fakes.py`
+**Files:** Create `magent/policy.py`, `magent/graph.py`, `magent/orchestrator.py`, `tests/test_policy.py`, `tests/test_orchestrator.py`; Modify `tests/fakes.py`
 
 **Interfaces:**
 - Consumes: Task 1~3의 인터페이스
@@ -277,11 +279,11 @@ def test_clip_marks_truncation(self):
   - `decide_visibility(options: Options, classify: Callable[[], str], confirm: Callable[[str], bool]) -> str`
   - `UI` 프로토콜: `say(message: str) -> None`, `confirm(question: str) -> bool`
   - `class AgentUnavailable(Exception)`, `class StepFailed(Exception)`
-  - `Orchestrator(store, hermes, openclaw, ui, sleep=time.sleep)`
+  - `Orchestrator(store, hermes, openclaw, ui, checkpointer=None, sleep=time.sleep)`: `checkpointer`가 없으면 메모리에 저장한다.
+  - `build_graph(orchestrator, checkpointer) -> CompiledStateGraph`: 상태는 `request_id`, `index`, `attempt`, `feedback`, `draft`, `use_openclaw`, `failure`이고 노드는 스펙의 그래프와 같다.
   - `Orchestrator.submit(text: str, options: Options, context: str = "") -> str`: 기록만 만든다.
   - `Orchestrator.execute(request_id: str) -> str`: 최종 상태를 반환한다. 재개에도 이 함수를 쓴다.
   - `Orchestrator.ask(request, step_index, agent, purpose, prompt, parser) -> 파싱된 값`: 재시도와 호출 기록을 맡는다.
-  - `Orchestrator.handlers: dict[str, Callable[[Request, Step, str], None]]`: `mode`별 처리기. 성공하면 `step.result`, `step.worker`, `step.data`를 채우고, 실패하면 `StepFailed`를 낸다. 세 번째 인자는 문맥이다.
   - `FakeUI(answers: list[bool])`: `messages`, `questions`를 기록한다.
 
 - [ ] **Step 1: 공개 여부 테스트 작성**
@@ -332,13 +334,15 @@ def test_openclaw_unavailable_never_falls_back_to_hermes(self):
 def test_resume_skips_finished_steps(self):
     # 두 번째 단계 작업에서 KeyboardInterrupt → 상태 running 유지. 새 Orchestrator로 execute하면
     # 첫 단계 프롬프트가 다시 나오지 않고 done이 된다. visibility와 plan도 다시 호출하지 않는다
+def test_question_is_not_repeated_work(self):  # 질문에 답한 뒤 이어질 때 앞선 에이전트 호출이 반복되지 않는다
+def test_tracing_is_forced_off(self):          # LANGSMITH_TRACING=true여도 실행 중 추적이 꺼져 있다
 def test_context_is_limited_to_12000_chars(self):
 ```
 
 - [ ] **Step 3: 실패 확인.** Run: `uv run pytest tests/test_policy.py tests/test_orchestrator.py -v` / Expected: 가져오기 오류로 FAIL
 - [ ] **Step 4: 구현.** 다음 규칙을 따른다.
   - `ask`의 통신 실패: Hermes는 `retryable`일 때만 10초 뒤 1회 재시도하고, OpenClaw는 바로 `AgentUnavailable`을 낸다. 공개 여부 판정 중의 `AgentUnavailable`은 "판정 실패"로 삼키지 않고 의뢰를 중단한다.
-  - `text` 처리기는 공개이면 Hermes, 비공개이면 OpenClaw로 작업한다. Hermes가 끝내 실패하면 `confirm`으로 대체 여부를 묻는다. `handlers["research"]`와 `handlers["files"]`는 Task 7과 9에서 등록하며, 그전에는 "아직 지원하지 않습니다"로 `StepFailed`를 낸다.
+  - `text` 처리기는 공개이면 Hermes, 비공개이면 OpenClaw로 작업한다. Hermes가 끝내 실패하면 `confirm`으로 대체 여부를 묻는다. `research`와 `files` 노드는 Task 7과 9에서 추가하며, 그전에는 "아직 지원하지 않습니다"로 `StepFailed`를 낸다.
   - 문맥은 첨부 요약과 이전 단계 결과를 합쳐 12,000자로 제한한다. 검수에는 결과 5,000자, 문맥 7,000자까지 넣고, 결과가 잘렸으면 `step.data["partial_review"] = True`로 둔다.
   - 단계가 끝날 때마다 저장한다. `failed`는 `Request.error`에 이유를 남긴다.
 - [ ] **Step 5: 통과 확인.** 같은 명령 / Expected: 모두 통과, 실패 0
@@ -443,7 +447,7 @@ def test_excerpt_without_match_uses_start(self):
 - Consumes: `Orchestrator.ask`, `Claim`, `fetch_text`, `excerpt`
 - Produces:
   - `verify_claims(claims: list[Claim], fetch: Callable[[str], SourcePage], judge: Callable[[Claim, str], str]) -> list[Claim]`: `verdict`는 `확인|의심|근거 없음|확인 불가`
-  - `Orchestrator(..., fetch=fetch_text)` 인자와 `handlers["research"]`
+  - `Orchestrator(..., fetch=fetch_text)` 인자와 `research`, `verify` 노드
   - 조사 단계의 `step.data["claims"]`: `text`, `url`, `quote`, `verdict`를 가진 dict 목록
 
 - [ ] **Step 1: 실패하는 테스트 작성**
@@ -526,7 +530,7 @@ def test_undo_keeps_nonempty_folder(self):
 - Consumes: `validate`, `apply`, `undo`, `files_prompt`, `parse_actions`
 - Produces:
   - `list_entries(root: Path) -> list[dict]`: `{"name", "size", "modified"}`. 바로 아래의 일반 파일만 이름순으로 반환하고, 숨김 파일과 심볼릭 링크는 뺀다. 200개를 넘으면 `InputError`.
-  - `Orchestrator(..., trash_dir: Path)` 인자, `handlers["files"]`, `Orchestrator.undo(request_id: str) -> list[str]`
+  - `Orchestrator(..., trash_dir: Path)` 인자, `propose`, `approve`, `apply` 노드, `Orchestrator.undo(request_id: str) -> list[str]`
 
 - [ ] **Step 1: 실패하는 테스트 작성**
 

@@ -1,0 +1,53 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from magent.store import ActionRow, Options, Step, Store
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "data" / "magent.db"
+        self.store = Store(self.path)
+        self.addCleanup(lambda: self.store.close())
+
+    def test_ids_are_sequential_per_day(self):
+        self.assertRegex(self.store.create("a", Options()), r"^\d{8}-0001$")
+        self.assertRegex(self.store.create("b", Options()), r"^\d{8}-0002$")
+
+    def test_new_request_defaults(self):
+        r = self.store.get(self.store.create("의뢰", Options()))
+        self.assertEqual((r.text, r.status, r.visibility, r.kind, r.context, r.error),
+                         ("의뢰", "running", None, None, None, ""))
+
+    def test_state_survives_reopen(self):
+        options = Options(files=("D:\\a b\\메모.md",), dir="D:\\x")
+        rid = self.store.create("a", options)
+        steps = [Step(0, "목표", "text"), Step(1, "둘", "research", data={"claims": []})]
+        rows = [ActionRow(0, "move", "a", "b"), ActionRow(1, "write", "", "c", "내용")]
+        self.store.save_steps(rid, steps)
+        self.store.save_actions(rid, rows)
+        self.store.update(rid, visibility="private", kind="write", context="문맥")
+        steps[0].status, steps[0].result = "done", "결과"
+        self.store.update_step(rid, steps[0])
+        self.store.update_action(rid, 0, status="done", sha256="abc")
+        self.store.log_call(rid, 0, "openclaw", "work", False, 1.5, "오류")
+        self.store.close()
+        self.store = Store(self.path)
+        request = self.store.get(rid)
+        self.assertEqual((request.options, request.visibility, request.kind, request.context),
+                         (options, "private", "write", "문맥"))
+        self.assertEqual(self.store.steps(rid), steps)
+        self.assertEqual([(a.status, a.sha256) for a in self.store.actions(rid)], [("done", "abc"), ("planned", "")])
+        self.assertEqual(self.store.calls(rid), [{"step_index": 0, "agent": "openclaw", "purpose": "work",
+                                                  "ok": False, "seconds": 1.5, "error": "오류"}])
+
+    def test_unknown_id_raises_key_error(self):
+        with self.assertRaises(KeyError):
+            self.store.get("20000101-0001")
+
+    def test_list_newest_first(self):
+        a, b = self.store.create("a", Options()), self.store.create("b", Options())
+        self.assertEqual([r.id for r in self.store.list()], [b, a])

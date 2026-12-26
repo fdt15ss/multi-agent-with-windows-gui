@@ -51,7 +51,9 @@
 - Hermes는 컴퓨터당 게이트웨이 하나만 허용한다. 전용 서버를 따로 띄울 수 없고, 평소 게이트웨이의 API를 켠 뒤 `/p/magent/` 주소로 전용 프로필을 불러야 한다.
 - Hermes에 `web`만 지정해도 `mobile_device`가 함께 켜진다. `agent.disabled_toolsets`에 따로 넣어야 `web`만 남는다.
 
-아직 확인하지 않은 것: 평소 게이트웨이에서 `/p/magent/`를 통한 호출, 무료 모델의 호출 한도, 긴 작업의 품질.
+평소 게이트웨이의 `/p/magent/`를 통한 호출은 구현을 시작하며 확인했다. 켜진 도구는 `web`뿐이고 한국어 JSON을 정상 반환했다.
+
+아직 확인하지 않은 것: 무료 모델의 호출 한도, 긴 작업의 품질.
 
 ## 3. 검토한 방식
 
@@ -158,7 +160,8 @@ OpenClaw가 의뢰를 `research`, `write`, `files`, `other` 중 하나로 분류
 - **코드와 실행 위치:** Windows의 `G:\programming\personal\multi-agent`. **[결정]** WSL에는 두 에이전트만 있다.
 - **언어:** Python 3.12, `uv`로 관리하고 별도 패키지를 쓴다. **[결정]**
 - **에이전트 호출:** 명령줄이 아닌 HTTP API. **[결정]**
-- **패키지:** API 호출 `httpx`, 응답 검사 `pydantic`, 웹 본문 추출 `beautifulsoup4`, 테스트 `pytest`. **[제안]**
+- **처리 흐름:** LangGraph. **[결정]** 분류, 작업, 검수, 승인을 그래프의 노드로 만들고, 체크포인트로 재개한다.
+- **패키지:** 흐름 `langgraph`와 `langgraph-checkpoint-sqlite`, API 호출 `httpx`, 응답 검사 `pydantic`, 웹 본문 추출 `beautifulsoup4`, 테스트 `pytest`. **[제안]**
 
 | 구성 요소 | 책임 |
 |---|---|
@@ -173,6 +176,22 @@ OpenClaw가 의뢰를 `research`, `write`, `files`, `other` 중 하나로 분류
 | `store` | SQLite 기록 |
 
 에이전트 공통 인터페이스는 `run(prompt, web, timeout) → {ok, text, error, seconds}` 이다. 나중에 다른 모델을 붙일 때도 이 형태만 맞추면 된다.
+
+### 처리 그래프
+
+```
+START → judge → (ask_public) → prepare → plan → step ─┬→ work ⇄ (ask_fallback) → review ─┐
+                                                      ├→ research → verify ───────────────┤
+                                                      └→ propose → approve → apply ───────┤
+        finish ← 마지막 단계 ← step ← 합격 ───────────────────────────────────────────────┘
+        fail   ← 재작업 1회 뒤에도 불합격
+```
+
+- 순서와 분기는 코드로 고정한다. 모델이 다음 노드를 고르지 않는다.
+- 사용자 질문은 LangGraph의 `interrupt`로 멈췄다가 답을 받아 이어간다. 질문하는 노드에서는 다른 일을 하지 않는다. 재개할 때 노드가 처음부터 다시 실행되기 때문이다.
+- 의뢰 ID를 `thread_id`로 쓴다. 노드가 끝날 때마다 상태를 저장하고, `resume`은 끝나지 않은 노드부터 이어간다.
+- 단계별 결과와 호출 기록은 `store`에, 진행 위치와 재작업 횟수는 체크포인트에 둔다.
+- LangSmith 추적은 환경 변수와 상관없이 항상 끈다. 켜지면 비공개 의뢰의 내용이 외부로 나갈 수 있다.
 
 ### 에이전트 서버
 
@@ -203,6 +222,7 @@ OpenClaw가 의뢰를 `research`, `write`, `files`, `other` 중 하나로 분류
 ### 저장
 
 - `%USERPROFILE%\.magent\magent.db`: 의뢰, 단계, 호출, 검수, 파일 작업 기록.
+- `%USERPROFILE%\.magent\checkpoints.db`: LangGraph 체크포인트.
 - `%USERPROFILE%\.magent\config.json`: 서버 주소와 API 키. 저장소에 넣지 않고 화면과 기록에도 출력하지 않는다.
 - `results/<날짜-번호>/result.md`: 최종 결과.
 - 비공개 의뢰의 내용도 로컬 기록에 남는다. OpenClaw의 자체 기록에도 남을 수 있다.
@@ -215,7 +235,7 @@ OpenClaw가 의뢰를 `research`, `write`, `files`, `other` 중 하나로 분류
 | Hermes 한도 초과, 시간 초과 | 10초 뒤 1회 재시도. 또 실패하면 OpenClaw로 대신할지 묻는다. 웹 조사는 대신할 수 없으므로 중단 |
 | OpenClaw 또는 Ollama 중단 | 새 의뢰를 시작하지 않고 확인할 항목을 안내. 공개 여부 판정을 Hermes로 대신하지 않음 |
 | 응답 형식 오류 | 1회 다시 요청한 뒤 실패 처리. 계획 단계는 한 단계로 대체 |
-| 프로그램 중단 | 단계마다 저장하고 `resume`으로 재개. 적용 중이던 파일 작업은 자동 재개하지 않고 상태를 보여줌 |
+| 프로그램 중단 | 노드마다 저장하고 `resume`으로 재개. 적용 중이던 파일 작업은 자동 재개하지 않고 상태를 보여줌 |
 
 형식 오류의 재요청과 검수 불합격의 재작업은 따로 센다.
 
