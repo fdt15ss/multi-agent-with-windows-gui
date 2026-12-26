@@ -258,7 +258,7 @@ def build_graph(o: Orchestrator, checkpointer):
                 hint = f" `magent undo {request.id}`로 되돌릴 수 있습니다." if done else ""
                 raise StepFailed(f"{len(rows)}개 중 {done}개를 실행한 뒤 멈췄습니다: {e}.{hint}") from None
             o.store.update(request.id, status="running")
-        now.result = "\n".join(describe(rows)) + f"\n\n되돌리기: `magent undo {request.id}`"
+        now.result = "\n".join(describe(rows))
         o.ui.say(f"  {len(rows)}개 작업을 실행했습니다.")
         return complete(state, now)
 

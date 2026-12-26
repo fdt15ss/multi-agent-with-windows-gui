@@ -20,7 +20,8 @@ class Check:
 
 def wake_wsl(distro: str) -> None:
     try:
-        subprocess.run(["wsl.exe", "-d", distro, "--exec", "true"], capture_output=True, timeout=30)
+        subprocess.run(["wsl.exe", "-d", distro, "--exec", "true"], capture_output=True, timeout=30,
+                       creationflags=subprocess.CREATE_NO_WINDOW)  # 창에서 부를 때 콘솔이 깜빡이지 않게
     except (OSError, subprocess.TimeoutExpired):
         pass
 

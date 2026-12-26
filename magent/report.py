@@ -23,16 +23,21 @@ def _labels(request: Request, steps: list[Step]) -> list[str]:
 
 
 def render_result(request: Request, steps: list[Step]) -> str:
-    parts = [f"# {TITLES.get(request.status, '진행 중')}: {request.id}", f"**의뢰:** {request.text}"]
-    if request.error:
-        parts.append(f"**이유:** {request.error}")
+    title = f"# {TITLES.get(request.status, '진행 중')}: {request.id}"
+    return f"{title}\n\n**의뢰:** {request.text}\n\n{render_body(request, steps)}"
+
+
+def render_body(request: Request, steps: list[Step]) -> str:
+    parts = [f"**이유:** {request.error}"] if request.error else []
     parts += [f"> {label}" for label in _labels(request, steps)]
     done = [s for s in steps if s.status == "done"]
     if done:
         if request.status != "done":
-            parts.append("## 마지막으로 합격한 단계의 결과")
+            parts.append("## 취소하기 전까지의 결과" if request.status == "cancelled" else "## 마지막으로 합격한 단계의 결과")
         parts += [f"## 파일 작업\n\n{s.result}" for s in done[:-1] if s.mode == "files"]
         parts.append(done[-1].result)
+        if request.status == "done" and any(s.mode == "files" and s.result.startswith("- ") for s in done):
+            parts.append(f"파일을 원래대로 돌리려면 창에서 [파일 되돌리기]를 누르거나 `magent undo {request.id}`를 실행하세요.")
     parts += [f"## 불합격한 초안\n\n{s.result}" for s in steps if s.status == "failed" and s.result]
     claims = [c for s in steps for c in s.data.get("claims", ())]
     confirmed = [c for c in claims if c["verdict"] == CONFIRMED]

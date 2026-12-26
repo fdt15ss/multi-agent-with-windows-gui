@@ -161,7 +161,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("의뢰가 없습니다", done.stdout.decode("utf-8"))
 
     def test_internal_key_error_is_not_reported_as_unknown_id(self):
-        with mock.patch("magent.cli.Orchestrator.execute", side_effect=KeyError("bug")), self.assertRaises(KeyError):
+        with mock.patch("magent.orchestrator.Orchestrator.execute", side_effect=KeyError("bug")), self.assertRaises(KeyError):
             self.run_main("a")
 
     def test_empty_dir_is_rejected(self):

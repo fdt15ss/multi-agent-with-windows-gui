@@ -51,11 +51,11 @@ class _Plan(BaseModel):
 
 class _Review(BaseModel):
     verdict: Literal["pass", "fail"]
-    reason: str = ""
+    reason: str | None = None
 
     @model_validator(mode="after")
     def _needs_reason(self):
-        if self.verdict == "fail" and not self.reason.strip():
+        if self.verdict == "fail" and not (self.reason or "").strip():
             raise ValueError("불합격 이유가 없습니다")
         return self
 
@@ -122,7 +122,7 @@ def parse_plan(text: str) -> Plan:
 
 def parse_review(text: str) -> Review:
     review = _parse(_Review, text)
-    return Review(review.verdict == "pass", review.reason.strip())
+    return Review(review.verdict == "pass", (review.reason or "").strip())
 
 
 def parse_claims(text: str, allow_empty: bool = False) -> list[Claim]:
@@ -213,6 +213,19 @@ def review_prompt(request: str, goal: str, context: str, result: str) -> str:
         "취향이나 사소한 표현은 불합격 이유가 아니다. '[잘림]' 표시는 검수용으로 줄인 것이므로 문제가 아니다.",
         f"의뢰:\n{request}", f"목표:\n{goal}",
         _data(_join(context and f"[참고 자료]\n{context}", f"[검수할 결과]\n{result}")),
+        JSON_ONLY, '{"verdict":"pass|fail","reason":"불합격이면 고칠 점을 구체적으로"}')
+
+
+def plan_review_prompt(request: str, context: str, result: str) -> str:
+    """파일 작업 목록의 검수. 글쓰기 검수와 달리 실행 전의 계획임을 분명히 한다."""
+    return _join(
+        "다른 작업자가 제안한 파일 정리 계획을 검수한다. 아래 작업은 모두 예정이며 아직 하나도 실행하지 않았다. "
+        "사용자가 이 계획을 보고 승인하면 프로그램이 실행한다. 다음 중 하나라도 해당하면 fail이다.\n"
+        "- 의뢰한 기준과 다르게 파일을 분류했다\n- 의뢰대로라면 옮겨야 할 파일이 빠졌다\n"
+        "- 의뢰하지 않은 작업이 들어 있다",
+        "작업은 mkdir(새 폴더), move(이동), copy(복사), write(새 파일)이다. 폴더 이름 같은 취향은 불합격 이유가 아니다. "
+        "'[잘림]' 표시는 검수용으로 줄인 것이므로 문제가 아니다.",
+        f"의뢰:\n{request}", _data(f"[폴더의 파일과 참고 자료]\n{context}\n\n[제안한 계획]\n{result}"),
         JSON_ONLY, '{"verdict":"pass|fail","reason":"불합격이면 고칠 점을 구체적으로"}')
 
 

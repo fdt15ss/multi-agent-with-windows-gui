@@ -171,3 +171,11 @@ class FilesFlowTest(FlowCase):
         self.files("a.pdf")
         self.go(propose(act("write", dst="메모.md", content="가" * 5000)), PASS, answers=[False])
         self.assertIn("앞 2,000자만 표시", "\n".join(self.ui.messages))
+
+    def test_proposal_is_reviewed_as_a_plan(self):
+        """글쓰기용 검수 규칙을 쓰면 모델이 move를 실행했다는 말로 오해해 멀쩡한 제안을 떨어뜨린다."""
+        self.files("a.pdf")
+        self.go(propose(act("move", "a.pdf", "b.pdf")), PASS, answers=[True])
+        review = self.openclaw.prompts[2]
+        self.assertIn("아직 하나도 실행하지 않았다", review)
+        self.assertNotIn("실행하지 않은 일을 했다고", review)

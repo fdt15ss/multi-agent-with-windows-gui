@@ -2,7 +2,7 @@
 import json
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -27,7 +27,7 @@ BATCH = 40
 
 class UI(Protocol):
     def say(self, message: str) -> None: ...
-    def confirm(self, question: str) -> bool: ...
+    def confirm(self, question: str, lines: Sequence[str] = ()) -> bool: ...
 
 
 class AgentUnavailable(Exception):
@@ -93,9 +93,7 @@ class Orchestrator:
         return problems
 
     def _answer(self, ask: dict) -> bool:
-        for line in ask.get("lines", ()):
-            self.ui.say(line)
-        return self.ui.confirm(ask["question"])
+        return self.ui.confirm(ask["question"], ask.get("lines", ()))
 
     # 에이전트 호출 ----------------------------------------------------------
 
@@ -230,9 +228,9 @@ class Orchestrator:
             result = "\n".join(json.dumps(a, ensure_ascii=False) for a in raw) or "바꿀 파일 없음"
             if len(result) > REVIEW_RESULT_LIMIT:
                 step.data["partial_review"] = True
-            review = self.ask(request.id, step.index, self.openclaw, "review", prompts.review_prompt(
-                request.text, "폴더의 파일을 옮기거나 정리하는 작업 목록 제안(아직 실행하지 않음)",
-                clip("\n\n".join(filter(None, [listing, context])), CONTEXT_LIMIT), clip(result, REVIEW_RESULT_LIMIT)), prompts.parse_review)
+            seen = clip("\n\n".join(filter(None, [listing, context])), CONTEXT_LIMIT)
+            review = self.ask(request.id, step.index, self.openclaw, "review", prompts.plan_review_prompt(
+                request.text, seen, clip(result, REVIEW_RESULT_LIMIT)), prompts.parse_review)
             if not review.passed:
                 problems.append(review.reason)
             merged += raw

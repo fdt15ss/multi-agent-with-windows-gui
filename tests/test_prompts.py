@@ -73,3 +73,8 @@ class PromptsTest(unittest.TestCase):
         self.assertEqual(clip("abc", 3), "abc")
         self.assertTrue(clip("가" * 100, 20).endswith("[잘림]"))
         self.assertLessEqual(len(clip("가" * 100, 20)), 20)
+
+    def test_review_reason_may_be_null_only_when_passed(self):
+        self.assertTrue(parse_review('{"verdict":"pass","reason":null}').passed)
+        with self.assertRaises(FormatError):
+            parse_review('{"verdict":"fail","reason":null}')

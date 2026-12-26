@@ -77,3 +77,12 @@ class ReportTest(unittest.TestCase):
     def test_file_actions_stay_visible_before_text(self):
         text = render_result(request(kind="files"), [step(0, mode="files", result="이동 a → b"), step(1)])
         self.assertIn("이동 a → b", text)
+
+    def test_undo_hint_only_while_it_can_be_undone(self):
+        files = [step(mode="files", result="- 이동  a  →  b")]
+        self.assertIn("magent undo 20261226-0001", render_result(request(kind="files"), files))
+        undone = render_result(request(kind="files", status="cancelled", error="파일 작업을 되돌렸습니다."), files)
+        self.assertNotIn("magent undo", undone)
+        self.assertIn("취소하기 전까지의 결과", undone)
+        nothing = [step(mode="files", result="바꿀 파일이 없습니다.")]
+        self.assertNotIn("magent undo", render_result(request(kind="files"), nothing))

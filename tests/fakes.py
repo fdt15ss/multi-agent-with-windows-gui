@@ -27,7 +27,8 @@ class FakeUI:
     def say(self, message):
         self.messages.append(message)
 
-    def confirm(self, question):
+    def confirm(self, question, lines=()):
+        self.messages.extend(lines)
         self.questions.append(question)
         if not self.answers:
             raise AssertionError(f"예상하지 못한 질문: {question}")

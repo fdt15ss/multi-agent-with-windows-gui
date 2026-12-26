@@ -1,26 +1,21 @@
 """터미널 명령."""
 import argparse
 import contextlib
-import msvcrt
 import re
-import sqlite3
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
-from langgraph.checkpoint.sqlite import SqliteSaver
-
-from .agents import HermesAgent, OpenClawAgent, make_client
+from .agents import make_client
 from .config import DATA_DIR, ConfigError, load_config
 from .graph import describe, printable
 from .health import doctor, ensure_ready
-from .inputs import InputError, read_attachment
-from .orchestrator import Orchestrator
+from .inputs import InputError
 from .prompts import clip
 from .report import write_result
-from .store import Options, Store
+from .session import RESULTS_DIR, Busy, make_request, open_session
+from .store import Store
 
-RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
-MAX_REQUEST = 8000
 STATUS = {"running": "중단됨 또는 진행 중", "applying": "파일 작업 중 끊김", "done": "완료",
           "failed": "실패", "cancelled": "취소"}
 USAGE = """사용법:
@@ -36,32 +31,14 @@ class ConsoleUI:
     def say(self, message: str) -> None:
         print(printable(message, keep="\n\t"), flush=True)
 
-    def confirm(self, question: str) -> bool:
+    def confirm(self, question: str, lines: Sequence[str] = ()) -> bool:
+        for line in lines:
+            self.say(line)
         try:
             return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
         except (EOFError, KeyboardInterrupt):
             print()
             return False
-
-
-class Busy(Exception):
-    pass
-
-
-@contextlib.contextmanager
-def _lock(data_dir: Path):
-    data_dir.mkdir(parents=True, exist_ok=True)
-    with (data_dir / "magent.lock").open("a+b") as f:
-        f.seek(0)
-        try:
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            raise Busy from None
-        try:
-            yield
-        finally:
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _parse(argv: list[str]):
@@ -80,20 +57,7 @@ def _parse(argv: list[str]):
     parser.add_argument("--dir")
     parser.add_argument("--private", action="store_true")
     args = parser.parse_args(argv)
-    text = args.text.strip()
-    if not text:
-        raise InputError("의뢰 내용이 비어 있습니다.")
-    if len(text) > MAX_REQUEST:
-        raise InputError(f"의뢰는 {MAX_REQUEST:,}자까지 쓸 수 있습니다. 긴 내용은 --file로 첨부하세요.")
-    files = [Path(f).absolute() for f in args.file]
-    for path in files:
-        read_attachment(path)
-    if args.dir is not None and not args.dir.strip():
-        raise InputError("--dir에 폴더 경로를 적어 주세요.")
-    folder = Path(args.dir).resolve() if args.dir else None
-    if folder and not folder.is_dir():
-        raise InputError(f"폴더를 찾을 수 없습니다: {folder}")
-    return "run", (text, Options(args.private, tuple(map(str, files)), str(folder) if folder else None))
+    return "run", make_request(args.text, args.file, args.dir, args.private)
 
 
 def _list(store, ui) -> int:
@@ -190,9 +154,7 @@ def main(argv: list[str], *, data_dir: Path | None = None, results_dir: Path | N
         return 2
     except SystemExit as e:  # argparse의 사용법 오류와 --help
         return 2 if e.code else 0
-    with contextlib.ExitStack() as cleanup:
-        store = Store(data_dir / "magent.db")
-        cleanup.callback(store.close)
+    with contextlib.closing(Store(data_dir / "magent.db")) as store:
         try:
             if command == "list":
                 return _list(store, ui)
@@ -200,37 +162,23 @@ def main(argv: list[str], *, data_dir: Path | None = None, results_dir: Path | N
                 raise InputError(f"의뢰를 찾을 수 없습니다: {value}")
             if command == "show":
                 return _show(store, ui, value, results_dir)
-            client = cleanup.enter_context(make_client())
-            config = None
             if command == "doctor":
-                checks = doctor(load_config(), client)
+                with make_client() as client:
+                    checks = doctor(load_config(), client)
                 for c in checks:
                     ui.say(f"{'정상' if c.ok else '문제'}  {c.name}: {c.detail}")
                 return 0 if all(c.ok for c in checks) else 1
-            cleanup.enter_context(_lock(data_dir))
-            if command == "resume" and _resume_problem(store, ui, value):
-                return 1
-            if hermes is None and command != "undo":
-                config = load_config()
-                hermes, openclaw = HermesAgent(config.hermes, client), OpenClawAgent(config.openclaw, client)
-
-            def problems(need_hermes: bool) -> str:
-                return " ".join(f"{c.name}: {c.detail}" for c in ready(config, client, need_hermes) if not c.ok)
-
-            db = sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)
-            cleanup.callback(db.close)
-            orchestrator = Orchestrator(store, hermes, openclaw, ui, SqliteSaver(db),
-                                        check_hermes=lambda: problems(True), trash_dir=data_dir / "trash")
-            if command == "undo":
-                return _undo(orchestrator, store, ui, value, results_dir)
-            if problem := problems(False):
-                ui.say(problem)
-                return 1
-            rid = value if command == "resume" else orchestrator.submit(*value)
-            return _execute(orchestrator, store, ui, rid, results_dir)
-        except Busy:
-            ui.say("다른 magent가 실행 중입니다. 끝난 뒤 다시 시도하세요.")
-        except (InputError, ConfigError) as e:
+            with open_session(store, ui, data_dir, ready, hermes, openclaw, need_agents=command != "undo") as session:
+                if command == "undo":
+                    return _undo(session.orchestrator, store, ui, value, results_dir)
+                if command == "resume" and _resume_problem(store, ui, value):
+                    return 1
+                if problem := session.problem():
+                    ui.say(problem)
+                    return 1
+                rid = value if command == "resume" else session.orchestrator.submit(*value)
+                return _execute(session.orchestrator, store, ui, rid, results_dir)
+        except (Busy, InputError, ConfigError) as e:
             ui.say(str(e))
         return 1
 
