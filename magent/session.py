@@ -78,3 +78,21 @@ def open_session(store: Store, ui: UI, data_dir: Path, ready, hermes=None, openc
 
         yield Session(Orchestrator(store, wrap(hermes), wrap(openclaw), ui, SqliteSaver(db),
                                    check_hermes=lambda: problem(True), trash_dir=data_dir / "trash"), problem)
+
+
+def delete_requests(store: Store, rids: Iterable[str], data_dir: Path, results_dir: Path,
+                    discard: Callable[[Path], bool]) -> None:
+    """의뢰의 기록을 모두 지운다. 결과 파일과 되돌릴 때 보관한 파일은 discard로 휴지통에 보낸다.
+
+    번호는 다시 쓰일 수 있다. 새 의뢰가 옛 진행 위치를 이어받지 않도록 의뢰 기록을 맨 마지막에 지운다.
+    """
+    with (_lock(data_dir),
+          contextlib.closing(sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)) as db):
+        saver = SqliteSaver(db)
+        for rid in rids:
+            for folder in (results_dir / rid, data_dir / "trash" / rid):
+                if folder.exists() and not discard(folder):
+                    raise InputError(f"휴지통으로 보내지 못해 의뢰를 지우지 않았습니다. 열려 있는 파일이 있으면 닫고 "
+                                     f"다시 시도하세요: {folder}")
+            saver.delete_thread(rid)
+            store.delete(rid)

@@ -7,10 +7,10 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut, QTextCursor, QTextDocument
+from PySide6.QtCore import QFile, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from .agents import make_client
@@ -19,7 +19,7 @@ from .graph import printable
 from .health import ensure_ready
 from .inputs import InputError
 from .report import render_body, write_result
-from .session import RESULTS_DIR, make_request
+from .session import RESULTS_DIR, Busy, delete_requests, make_request
 from .store import Store
 from .worker import Worker
 
@@ -126,7 +126,7 @@ class Window(QWidget):
     def __init__(self, *, data_dir: Path = DATA_DIR, results_dir: Path = RESULTS_DIR, hermes=None, openclaw=None,
                  ready=ensure_ready, check_servers: bool = True):
         super().__init__()
-        self.results_dir, self.ready = results_dir, ready
+        self.data_dir, self.results_dir, self.ready = data_dir, results_dir, ready
         self.store = Store(data_dir / "magent.db")
         self.shown: str | None = None
         self.files: list[str] = []
@@ -161,6 +161,13 @@ class Window(QWidget):
         self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.history.currentItemChanged.connect(
             lambda item, _old: item and self.show_request(item.data(Qt.ItemDataRole.UserRole)))
+        self.history.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        delete = QAction("지우기", self.history)
+        delete.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
+        delete.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        delete.triggered.connect(lambda: self.delete_selected())
+        self.history.addAction(delete)
+        self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
         self.server = _label("server")
         self.server_button = _button("다시 확인", self.check_servers)
         left = QWidget()
@@ -176,6 +183,7 @@ class Window(QWidget):
         self.resume_button = _button("이어서 하기", self.resume)
         self.undo_button = _button("파일 되돌리기", self.undo)
         self.open_button = _button("결과 파일 열기", self.open_result)
+        self.delete_button = _button("지우기", self.delete_selected)
         self.result = ResultView()
         line = QFrame(frameShape=QFrame.Shape.HLine, frameShadow=QFrame.Shadow.Sunken)
         now = QHBoxLayout()
@@ -185,6 +193,7 @@ class Window(QWidget):
         for button in (self.open_button, self.undo_button, self.resume_button):
             actions.addWidget(button)
         actions.addStretch(1)
+        actions.addWidget(self.delete_button)
         detail = QWidget()
         page = QVBoxLayout(detail)
         for item in (self.title, self.meta, self.steps, now, line, self.result, actions):
@@ -284,6 +293,7 @@ class Window(QWidget):
         # 진행 중에는 되돌리지 않는다. 승인만 하고 시작하지 않은 작업도 되돌릴 것이 없다.
         self.undo_button.setVisible(idle and (status == "applying" or any(
             a.status in ("done", "applying") for a in rows)))
+        self.delete_button.setVisible(idle)
         self.open_button.setVisible(not working and status in ("done", "failed", "cancelled"))
         body = "" if status in ("running", "applying") else render_body(request, steps)
         if status == "applying" and not working:
@@ -297,6 +307,36 @@ class Window(QWidget):
         except OSError as e:
             return self.notice.setText(f"결과 파일을 저장하지 못했습니다({e.strerror}).")
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def delete_selected(self) -> None:
+        rids = [i.data(Qt.ItemDataRole.UserRole) for i in self.history.selectedItems()]
+        if not rids:
+            return
+        if self.worker.busy:
+            return self.notice.setText("진행 중인 의뢰가 끝난 뒤에 지울 수 있습니다.")
+        name = f"의뢰 {len(rids)}개를" if len(rids) > 1 else f"‘{_short(self.store.get(rids[0]).text, 60)}’ 의뢰를"
+        message = f"{name} 지울까요?\n기록은 완전히 지워지고, 결과 파일은 휴지통으로 갑니다."
+        if any(a.status in ("done", "applying") for rid in rids for a in self.store.actions(rid)):
+            message += "\n\n정리한 파일은 지금 자리에 그대로 있지만, 지운 뒤에는 원래대로 되돌릴 수 없습니다."
+        if not self.confirm_delete(message):
+            return
+        self.notice.clear()
+        try:
+            delete_requests(self.store, rids, self.data_dir, self.results_dir, self.discard)
+        except (Busy, InputError) as e:
+            self.notice.setText(str(e))
+        left = {r.id for r in self.store.list()}
+        if self.shown not in left:
+            self.new_request()
+        self.refresh()
+
+    def confirm_delete(self, message: str) -> bool:
+        return self._yes_no(printable(message, keep="\n"))
+
+    @staticmethod
+    def discard(path: Path) -> bool:
+        moved = QFile.moveToTrash(str(path))
+        return moved[0] if isinstance(moved, tuple) else moved
 
     # 의뢰 입력 --------------------------------------------------------------
 
@@ -381,6 +421,7 @@ class Window(QWidget):
         self.stop_button.setEnabled(kind != "undo")
         self.resume_button.hide()
         self.undo_button.hide()
+        self.delete_button.hide()
         self.worker.start(kind, value)
 
     def _on_started(self, rid: str) -> None:

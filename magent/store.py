@@ -101,6 +101,12 @@ class Store:
     def list(self) -> list[Request]:
         return [self._request(r) for r in self.db.execute("SELECT * FROM requests ORDER BY id DESC")]
 
+    def delete(self, rid: str) -> None:
+        with self.db:
+            for table in ("steps", "calls", "actions"):
+                self.db.execute(f"DELETE FROM {table} WHERE request_id=?", (rid,))
+            self.db.execute("DELETE FROM requests WHERE id=?", (rid,))
+
     def _set(self, table: str, where: str, keys: tuple, fields: dict) -> None:
         sets = ", ".join(f"{name}=?" for name in fields)
         with self.db:

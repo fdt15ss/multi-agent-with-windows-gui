@@ -293,3 +293,89 @@ class GuiTest(unittest.TestCase):
         chip = self.window.chips.itemAt(0).widget()
         self.assertNotIn("\n", chip.text())
         self.assertLess(chip.sizeHint().width(), 600)
+
+    def finish_requests(self, *texts):
+        """비공개 글쓰기 의뢰를 차례로 끝낸다. 목록에는 최근 것이 위에 온다."""
+        self.open(openclaw=[r for _ in texts for r in (plan("text"), "답", PASS)])
+        self.window.confirm_delete = lambda message: self.asked.append(message) or True
+        self.discarded = []
+        self.window.discard = lambda path: self.discarded.append(path) or True
+        for text in texts:
+            self.window._wants_private = True
+            self.window._show_attachments()
+            self.window.input.setPlainText(text)
+            self.window.send()
+            self.wait()
+
+    def test_delete_removes_every_record(self):
+        import sqlite3
+        self.finish_requests("하나", "둘")
+        rid = self.window.shown
+        self.window.delete_selected()
+        self.assertEqual([r.text for r in self.requests()], ["하나"])
+        self.assertEqual([p.name for p in self.discarded], [rid])
+        self.assertIsNone(self.window.shown)
+        self.assertEqual(self.window.pages.currentIndex(), 0)
+        for name in ("magent.db", "checkpoints.db"):
+            db = sqlite3.connect(self.data / name)
+            for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                columns = [c[1] for c in db.execute(f"PRAGMA table_info({table})")]
+                key = next((c for c in ("request_id", "thread_id") if c in columns), "id")
+                with self.subTest(table):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {key}=?", (rid,)).fetchone()[0], 0)
+            db.close()
+
+    def test_new_request_after_delete_starts_fresh(self):
+        self.finish_requests("하나")
+        self.window.delete_selected()
+        self.openclaw.replies = [plan("text"), "새 답", PASS]
+        self.window._wants_private = True
+        self.window._show_attachments()
+        self.window.input.setPlainText("새 의뢰")
+        self.window.send()
+        self.wait()
+        self.assertEqual(self.requests()[0].status, "done")
+        self.assertIn("새 답", self.window.result.toPlainText())
+
+    def test_delete_several_at_once(self):
+        self.finish_requests("하나", "둘", "셋")
+        self.window.history.item(0).setSelected(True)
+        self.window.history.item(2).setSelected(True)
+        self.window.delete_selected()
+        self.assertEqual([r.text for r in self.requests()], ["둘"])
+        self.assertIn("2개", self.asked[-1])
+
+    def test_delete_needs_confirmation(self):
+        self.finish_requests("하나")
+        self.window.confirm_delete = lambda message: False
+        self.window.delete_selected()
+        self.assertEqual(len(self.requests()), 1)
+        self.assertEqual(self.discarded, [])
+
+    def test_delete_keeps_record_when_result_cannot_be_discarded(self):
+        self.finish_requests("하나")
+        self.window.discard = lambda path: False
+        self.window.delete_selected()
+        self.assertEqual(len(self.requests()), 1)
+        self.assertIn("휴지통", self.window.notice.text())
+
+    def test_delete_warns_when_undo_will_be_lost(self):
+        self.organize(True)
+        self.window.confirm_delete = lambda message: self.asked.append(message)
+        self.window.delete_selected()
+        self.assertIn("되돌릴 수 없", self.asked[-1])
+        self.assertTrue((self.root / "b.pdf").exists())
+
+    def test_delete_is_refused_while_another_magent_works(self):
+        self.finish_requests("하나")
+        with _lock(self.data):
+            self.window.delete_selected()
+        self.assertEqual(len(self.requests()), 1)
+        self.assertIn("다른 magent", self.window.notice.text())
+
+    def test_delete_is_refused_while_working(self):
+        self.finish_requests("하나")
+        self.window.worker.busy = True
+        self.window.delete_selected()
+        self.window.worker.busy = False
+        self.assertEqual(len(self.requests()), 1)
