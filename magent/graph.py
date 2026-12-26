@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import functools
 from dataclasses import asdict
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import prompts
+from . import actions, prompts
 from .inputs import InputError
 from .policy import initial_visibility
 from .prompts import Claim, FormatError, Review, clip
@@ -19,9 +20,6 @@ from .research import CONFIRMED, MAX_CLAIMS, UNREACHABLE, citation_problem, to_m
 
 if TYPE_CHECKING:
     from .orchestrator import Orchestrator
-
-REVIEW_RESULT_LIMIT = 5000
-REVIEW_CONTEXT_LIMIT = 7000
 
 
 class State(TypedDict, total=False):
@@ -34,8 +32,23 @@ class State(TypedDict, total=False):
     failure: str
 
 
+def printable(text: str) -> str:
+    """화면을 조작할 수 있는 제어 문자를 눈에 보이는 표기로 바꾼다."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def describe(rows) -> list[str]:
+    lines = []
+    for r in rows:
+        text = {"mkdir": f"새 폴더  {r.dst}", "move": f"이동  {r.src}  →  {r.dst}",
+                "copy": f"복사  {r.src}  →  {r.dst}",
+                "write": f"새 파일  {r.dst} ({len(r.content)}자): {clip(r.content, 200)}"}[r.op]
+        lines.append("- " + printable(text))
+    return lines
+
+
 def build_graph(o: Orchestrator, checkpointer):
-    from .orchestrator import AgentUnavailable, StepFailed
+    from .orchestrator import REVIEW_CONTEXT_LIMIT, REVIEW_RESULT_LIMIT, AgentUnavailable, StepFailed
 
     builder = StateGraph(State)
 
@@ -93,16 +106,14 @@ def build_graph(o: Orchestrator, checkpointer):
         o.ui.say("[계획] " + "  ".join(f"{s.index + 1}. {clip(s.goal, 60)}" for s in steps))
         return Command(goto="step")
 
-    @node("work", "research", "finish")
+    @node("work", "research", "propose", "finish")
     def step(state):
         steps = o.store.steps(state["request_id"])
         if state["index"] >= len(steps):
             return Command(goto="finish")
         now = steps[state["index"]]
         o.ui.say(f"[{now.index + 1}/{len(steps)}] {clip(now.goal, 80)}")
-        if now.mode == "files":
-            raise StepFailed("아직 지원하지 않는 작업입니다.")
-        return Command(goto={"text": "work", "research": "research"}[now.mode])
+        return Command(goto={"text": "work", "research": "research", "files": "propose"}[now.mode])
 
     @node("review", "ask_fallback")
     def work(state):
@@ -190,6 +201,51 @@ def build_graph(o: Orchestrator, checkpointer):
                            "이미 확인된 다른 주장은 다시 쓰지 않는다.\n" + problems})
         if not confirmed:
             raise StepFailed("출처에서 확인된 주장이 없습니다.")
+        return complete(state, now)
+
+    @node("propose", "approve", "step")
+    def propose(state):
+        request, now = current(state)
+        o.ui.say(f"  {'다시 제안' if state['attempt'] else '제안'}: openclaw")
+        rows, problem = o.propose(request, now, state.get("feedback", ""))
+        now.worker = o.openclaw.name
+        o.store.update_step(request.id, now)
+        if problem:
+            o.ui.say(f"  검수: 불합격 ({printable(clip(problem, 200))})")
+            if state["attempt"]:
+                raise StepFailed(f"다시 제안받은 작업 목록도 쓸 수 없습니다: {problem}")
+            return Command(goto="propose", update={"attempt": 1, "feedback": problem})
+        o.store.save_actions(request.id, rows)
+        if not rows:
+            now.result = "바꿀 파일이 없습니다."
+            return complete(state, now)
+        return Command(goto="approve")
+
+    @node("apply")
+    def approve(state):
+        rid = state["request_id"]
+        rows = o.store.actions(rid)
+        if not interrupt({"lines": describe(rows), "question": f"{len(rows)}개 작업을 실행할까요?"}):
+            o.store.update(rid, status="cancelled", error="사용자가 작업을 승인하지 않았습니다.")
+            return Command(goto=END)
+        return Command(goto="apply")
+
+    @node("step")
+    def apply(state):
+        request, now = current(state)
+        rows = o.store.actions(request.id)
+        if any(r.status != "done" for r in rows):
+            o.store.update(request.id, status="applying")
+            try:
+                actions.apply(Path(request.options.dir), rows,
+                              lambda seq, **f: o.store.update_action(request.id, seq, **f))
+            except (actions.ActionError, OSError) as e:
+                done = sum(r.status == "done" for r in rows)
+                hint = f" `magent undo {request.id}`로 되돌릴 수 있습니다." if done else ""
+                raise StepFailed(f"{len(rows)}개 중 {done}개를 실행한 뒤 멈췄습니다: {e}.{hint}") from None
+            o.store.update(request.id, status="running")
+        now.result = "\n".join(describe(rows)) + f"\n\n되돌리기: `magent undo {request.id}`"
+        o.ui.say(f"  {len(rows)}개 작업을 실행했습니다.")
         return complete(state, now)
 
     @node()
