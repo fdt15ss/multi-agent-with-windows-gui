@@ -16,15 +16,6 @@ from .session import Busy, open_session
 from .store import Store
 
 
-class _StoppableAgent:
-    def __init__(self, agent, before_call):
-        self.name, self._agent, self._before_call = agent.name, agent, before_call
-
-    def run(self, prompt, web, timeout):
-        self._before_call()
-        return self._agent.run(prompt, web, timeout)
-
-
 class Worker(QObject):
     """신호는 창의 스레드에서 처리된다. 한 번에 작업 하나만 한다."""
     started = Signal(str)  # 의뢰 번호. 이때부터 의뢰가 기록에 있다
@@ -104,8 +95,7 @@ class Worker(QObject):
     def _work(self, kind, value) -> str:
         with (contextlib.closing(Store(self.data_dir / "magent.db")) as store,
               open_session(store, self, self.data_dir, self.ready, self.hermes, self.openclaw,
-                           need_agents=kind != "undo",
-                           wrap=lambda agent: agent and _StoppableAgent(agent, self._check_stop)) as session):
+                           need_agents=kind != "undo", before_call=self._check_stop) as session):
             if kind == "undo":
                 rid = value
                 self._begin(rid)

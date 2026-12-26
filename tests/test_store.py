@@ -33,7 +33,9 @@ class StoreTest(unittest.TestCase):
         steps[0].status, steps[0].result = "done", "결과"
         self.store.update_step(rid, steps[0])
         self.store.update_action(rid, 0, status="done", sha256="abc")
-        self.store.log_call(rid, 0, "openclaw", "work", False, 1.5, "오류")
+        seq = self.store.start_call(rid, 0, "openclaw", "work", "지시")
+        self.assertIsNone(self.store.calls(rid)[0]["ok"])
+        self.store.update_call(seq, ok=False, seconds=1.5, error="오류", response="답", tools=[["web_search", "검색어"]])
         self.store.close()
         self.store = Store(self.path)
         request = self.store.get(rid)
@@ -42,7 +44,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.steps(rid), steps)
         self.assertEqual([(a.status, a.sha256) for a in self.store.actions(rid)], [("done", "abc"), ("planned", "")])
         self.assertEqual(self.store.calls(rid), [{"step_index": 0, "agent": "openclaw", "purpose": "work",
-                                                  "ok": False, "seconds": 1.5, "error": "오류"}])
+                                                  "ok": False, "seconds": 1.5, "error": "오류", "prompt": "지시",
+                                                  "response": "답", "tools": [["web_search", "검색어"]]}])
 
     def test_unknown_id_raises_key_error(self):
         with self.assertRaises(KeyError):
@@ -51,3 +54,18 @@ class StoreTest(unittest.TestCase):
     def test_list_newest_first(self):
         a, b = self.store.create("a", Options()), self.store.create("b", Options())
         self.assertEqual([r.id for r in self.store.list()], [b, a])
+
+    def test_old_database_is_upgraded(self):
+        import sqlite3
+        self.store.close()
+        self.path.unlink()
+        db = sqlite3.connect(self.path)
+        db.execute("CREATE TABLE calls (seq INTEGER PRIMARY KEY, request_id TEXT, step_index INTEGER, agent TEXT, "
+                   "purpose TEXT, ok INTEGER, seconds REAL, error TEXT)")
+        db.execute("INSERT INTO calls VALUES (1,'r',0,'hermes','work',1,2.0,'')")
+        db.commit()
+        db.close()
+        Store(self.path).close()
+        self.store = Store(self.path)
+        call = self.store.calls("r")[0]
+        self.assertEqual((call["ok"], call["prompt"], call["response"], call["tools"]), (True, None, None, []))

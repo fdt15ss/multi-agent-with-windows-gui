@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS steps (
   reason TEXT, worker TEXT, data TEXT, PRIMARY KEY (request_id, idx));
 CREATE TABLE IF NOT EXISTS calls (
   seq INTEGER PRIMARY KEY, request_id TEXT, step_index INTEGER, agent TEXT, purpose TEXT,
-  ok INTEGER, seconds REAL, error TEXT);
+  ok INTEGER, seconds REAL, error TEXT, prompt TEXT, response TEXT, tools TEXT);
 CREATE TABLE IF NOT EXISTS actions (
   request_id TEXT, seq INTEGER, op TEXT, src TEXT, dst TEXT, content TEXT,
   status TEXT, sha256 TEXT, PRIMARY KEY (request_id, seq));
@@ -74,6 +74,10 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(calls)")}
+        for name in ("prompt", "response", "tools"):  # 주고받은 내용을 저장하지 않던 때의 기록을 이어 쓴다
+            if name not in columns:
+                self.db.execute(f"ALTER TABLE calls ADD COLUMN {name} TEXT")
 
     def close(self) -> None:
         self.db.close()
@@ -131,17 +135,24 @@ class Store:
             "status": step.status, "result": step.result, "reason": step.reason,
             "worker": step.worker, "data": _dump(step.data)})
 
-    def log_call(self, rid: str, step_index: int | None, agent: str, purpose: str,
-                 ok: bool, seconds: float, error: str) -> None:
+    def start_call(self, rid: str, step_index: int | None, agent: str, purpose: str, prompt: str) -> int:
+        """에이전트를 부르기 직전에 기록한다. ok가 None이면 아직 답을 받지 못한 호출이다."""
         with self.db:
-            self.db.execute("INSERT INTO calls VALUES (NULL,?,?,?,?,?,?,?)",
-                            (rid, step_index, agent, purpose, ok, seconds, error))
+            return self.db.execute("INSERT INTO calls (request_id,step_index,agent,purpose,error,prompt) "
+                                   "VALUES (?,?,?,?,'',?)", (rid, step_index, agent, purpose, prompt)).lastrowid
+
+    def update_call(self, seq: int, **fields) -> None:
+        if "tools" in fields:
+            fields["tools"] = _dump(fields["tools"])
+        self._set("calls", "seq=?", (seq,), fields)
 
     def calls(self, rid: str) -> list[dict]:
-        rows = self.db.execute("SELECT step_index,agent,purpose,ok,seconds,error FROM calls "
+        """prompt가 None이면 내용을 저장하지 않던 때의 기록이다."""
+        rows = self.db.execute("SELECT step_index,agent,purpose,ok,seconds,error,prompt,response,tools FROM calls "
                                "WHERE request_id=? ORDER BY seq", (rid,))
-        return [{"step_index": r[0], "agent": r[1], "purpose": r[2], "ok": bool(r[3]),
-                 "seconds": r[4], "error": r[5]} for r in rows]
+        return [{"step_index": r[0], "agent": r[1], "purpose": r[2], "ok": None if r[3] is None else bool(r[3]),
+                 "seconds": r[4], "error": r[5], "prompt": r[6], "response": r[7],
+                 "tools": json.loads(r[8] or "[]")} for r in rows]
 
     def save_actions(self, rid: str, rows: list[ActionRow]) -> None:
         with self.db:

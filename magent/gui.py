@@ -8,19 +8,21 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QFile, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShortcut, QTextCursor, QTextDocument
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
+from .activity import AGENTS, PURPOSES, details, summarize, totals
 from .agents import make_client
 from .config import DATA_DIR, ConfigError, load_config
-from .graph import printable
 from .health import ensure_ready
 from .inputs import InputError
 from .report import render_body, write_result
 from .session import RESULTS_DIR, Busy, delete_requests, make_request
 from .store import Store
+from .text import printable
 from .worker import Worker
 
 ICON = Path(__file__).with_name("magent.ico")
@@ -28,6 +30,7 @@ STATUS = {"running": ("○", "중단됨"), "applying": ("▲", "파일 작업 �
           "failed": ("✕", "실패"), "cancelled": ("–", "취소")}
 WORKING = ("●", "진행 중")
 UNDONE = ("↺", "되돌림")
+AGENT_COLOR = {"hermes": "#d97706", "openclaw": "#0d9488"}  # 밝은 화면과 어두운 화면에서 모두 읽히는 색
 STEP_ICON = {"done": "✓", "failed": "✕", "pending": "○"}
 WELCOME = """무엇을 도와드릴까요?
 
@@ -141,7 +144,7 @@ class Window(QWidget):
         self.worker.finished.connect(self._on_finished)
         self.servers_checked.connect(self._on_servers)
         self.clock = QTimer(self, interval=1000)
-        self.clock.timeout.connect(self._show_activity)
+        self.clock.timeout.connect(self._tick)
 
         self.setWindowTitle("magent")
         self.setWindowIcon(QIcon(str(ICON)))
@@ -185,6 +188,10 @@ class Window(QWidget):
         self.open_button = _button("결과 파일 열기", self.open_result)
         self.delete_button = _button("지우기", self.delete_selected)
         self.result = ResultView()
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(self.result, "결과")
+        self.tabs.addTab(self._build_calls(), "에이전트 활동")
         line = QFrame(frameShape=QFrame.Shape.HLine, frameShadow=QFrame.Shadow.Sunken)
         now = QHBoxLayout()
         now.addWidget(self.activity, 1)
@@ -196,9 +203,9 @@ class Window(QWidget):
         actions.addWidget(self.delete_button)
         detail = QWidget()
         page = QVBoxLayout(detail)
-        for item in (self.title, self.meta, self.steps, now, line, self.result, actions):
+        for item in (self.title, self.meta, self.steps, now, line, self.tabs, actions):
             page.addLayout(item) if isinstance(item, QHBoxLayout) else page.addWidget(item)
-        page.setStretchFactor(self.result, 1)
+        page.setStretchFactor(self.tabs, 1)
         welcome = _label("welcome")
         welcome.setText(WELCOME)
         welcome.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -239,6 +246,83 @@ class Window(QWidget):
         split.setChildrenCollapsible(False)
         QVBoxLayout(self).addWidget(split)
         self._show_attachments()
+
+    def _build_calls(self) -> QWidget:
+        self.call_totals = _label("hint")
+        self.calls = QTableWidget(0, 4)
+        self.calls.setHorizontalHeaderLabels(["에이전트", "한 일", "시간", "답"])
+        self.calls.verticalHeader().hide()
+        self.calls.setShowGrid(False)
+        self.calls.setWordWrap(False)
+        self.calls.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.calls.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.calls.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.calls.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        for column, width in enumerate((90, 120, 60)):
+            self.calls.setColumnWidth(column, width)
+        self.calls.currentCellChanged.connect(self._call_selected)
+        self.call_detail = QPlainTextEdit()
+        self.call_detail.setReadOnly(True)
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.calls)
+        split.addWidget(self.call_detail)
+        split.setSizes([200, 220])
+        split.setChildrenCollapsible(False)
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.addWidget(self.call_totals)
+        layout.addWidget(split, 1)
+        self._calls: list[dict] = []
+        self._calls_of: str | None = None
+        self._follow = True  # 사용자가 줄을 고르기 전에는 가장 최근 호출을 보여준다
+        return box
+
+    # 에이전트 활동 ------------------------------------------------------------
+
+    def show_calls(self) -> None:
+        request, calls = self.store.get(self.shown), self.store.calls(self.shown)
+        working = self.worker.busy and self.worker.request_id == self.shown
+        changed = self._calls_of != self.shown
+        self.calls.blockSignals(True)
+        if changed:
+            self.calls.setRowCount(0)
+            self._calls_of, self._follow = self.shown, working
+        self.calls.setRowCount(len(calls))
+        for row, call in enumerate(calls):
+            seconds = "" if call["seconds"] is None else f"{call['seconds']:.0f}초"
+            texts = (AGENTS.get(call["agent"], call["agent"]), PURPOSES.get(call["purpose"], call["purpose"]),
+                     seconds, summarize(call, working))
+            for column, text in enumerate(texts):
+                item = self.calls.item(row, column)
+                if item is None:
+                    item = QTableWidgetItem()
+                    self.calls.setItem(row, column, item)
+                    if column == 0:
+                        item.setForeground(QColor(AGENT_COLOR.get(call["agent"], "gray")))
+                if item.text() != text:
+                    item.setText(text)
+        self._calls = calls
+        if calls and (changed or self._follow):
+            row = len(calls) - 1 if self._follow else 0
+            self.calls.setCurrentCell(row, 0)
+            self.calls.scrollToItem(self.calls.item(row, 0))
+        self.calls.blockSignals(False)
+        self.call_totals.setText(totals(calls, request.visibility))
+        self._show_call()
+
+    def _call_selected(self, *_cells) -> None:
+        self._follow = False
+        self._show_call()
+
+    def _show_call(self) -> None:
+        row = self.calls.currentRow()
+        text = details(self._calls[row]) if 0 <= row < len(self._calls) else ""
+        if text != self.call_detail.toPlainText():  # 바뀌지 않았으면 읽던 위치를 지킨다
+            self.call_detail.setPlainText(text)
 
     # 지난 의뢰와 결과 --------------------------------------------------------
 
@@ -299,6 +383,7 @@ class Window(QWidget):
         if status == "applying" and not working:
             body = "파일 작업이 중간에 끊겼습니다. **[파일 되돌리기]**를 누르면 옮긴 파일을 원래 자리로 돌려놓습니다."
         self.result.show_markdown(body)
+        self.show_calls()
         self.pages.setCurrentIndex(1)
 
     def open_result(self) -> None:
@@ -441,6 +526,11 @@ class Window(QWidget):
         self.refresh()
         if self.shown and self.shown == self.worker.request_id:
             self.show_request(self.shown)
+
+    def _tick(self) -> None:
+        self._show_activity()
+        if self.shown and self.shown == self.worker.request_id:
+            self.show_calls()
 
     def _show_activity(self) -> None:
         seconds = int(time.monotonic() - self._since)

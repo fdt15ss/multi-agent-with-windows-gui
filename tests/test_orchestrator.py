@@ -241,3 +241,17 @@ class OrchestratorTest(FlowCase):
                       openclaw=[PUBLIC, plan("text", "text", "text"), PASS, PASS, PASS])
         self.assertIn("둘째 결과", self.hermes.prompts[2])
         self.assertTrue(self.store.steps(self.rid)[2].data["context_cut"])
+
+    def test_calls_keep_what_was_sent_and_received(self):
+        self.run_flow(hermes=["답변"], openclaw=[PUBLIC, "형식이 틀린 답", plan("text"), PASS])
+        calls = self.store.calls(self.rid)
+        self.assertEqual([c["prompt"] for c in calls if c["agent"] == "hermes"], self.hermes.prompts)
+        self.assertEqual([c["prompt"] for c in calls if c["agent"] == "openclaw"], self.openclaw.prompts)
+        self.assertEqual([c["ok"] for c in calls], [True, False, True, True, True])
+        self.assertEqual(calls[1]["response"], "형식이 틀린 답")
+        self.assertIn("형식 오류", calls[1]["error"])
+
+    def test_interrupted_call_is_marked(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_flow(hermes=[KeyboardInterrupt()], openclaw=[PUBLIC, plan("text")])
+        self.assertEqual((self.store.calls(self.rid)[-1]["ok"], self.store.calls(self.rid)[-1]["error"]), (False, "중단됨"))

@@ -17,6 +17,7 @@ from .inputs import InputError
 from .policy import initial_visibility
 from .prompts import Claim, FormatError, Review, clip
 from .research import CONFIRMED, MAX_CLAIMS, UNREACHABLE, citation_problem, to_markdown, verify_claims
+from .text import printable
 
 if TYPE_CHECKING:
     from .orchestrator import Orchestrator
@@ -32,11 +33,6 @@ class State(TypedDict, total=False):
     draft: str
     use_openclaw: bool
     failure: str
-
-
-def printable(text: str, keep: str = "") -> str:
-    """화면을 조작할 수 있는 제어 문자를 눈에 보이는 표기로 바꾼다."""
-    return "".join(c if c.isprintable() or c in keep else repr(c)[1:-1] for c in text)
 
 
 def describe(rows) -> list[str]:

@@ -11,6 +11,7 @@ from langgraph.types import Command
 from langsmith import tracing_context
 
 from . import actions, prompts
+from .activity import tool_line
 from .agents import HERMES_TIMEOUT, OPENCLAW_TIMEOUT
 from .config import DATA_DIR
 from .graph import build_graph
@@ -41,12 +42,14 @@ class StepFailed(Exception):
 class Orchestrator:
     def __init__(self, store: Store, hermes, openclaw, ui: UI, checkpointer=None,
                  check_hermes: Callable[[], str | None] = lambda: None, fetch=fetch_text,
-                 trash_dir: Path = DATA_DIR / "trash", sleep=time.sleep):
+                 trash_dir: Path = DATA_DIR / "trash", sleep=time.sleep,
+                 before_call: Callable[[], None] = lambda: None):
         self.store = store
         self.hermes = hermes
         self.openclaw = openclaw
         self.ui = ui
         self.sleep = sleep
+        self.before_call = before_call  # 중단하려면 여기서 KeyboardInterrupt를 낸다
         self.fetch = fetch
         self.trash_dir = trash_dir
         self.check_hermes = check_hermes
@@ -102,15 +105,12 @@ class Orchestrator:
         error = ""
         for _ in range(2):
             note = error and f"\n\n이전 답의 형식이 틀렸다({error}). 지정한 형식을 정확히 지킨다."
-            result = self._call(request_id, step_index, agent, purpose, prompt + note)
+            result, seq = self._call(request_id, step_index, agent, purpose, prompt + note)
             try:
-                value = parser(result.text)
+                return parser(result.text)
             except FormatError as e:
                 error = str(e)
-                self._log(request_id, step_index, agent, purpose, result, f"형식 오류: {error}")
-                continue
-            self._log(request_id, step_index, agent, purpose, result, "")
-            return value
+                self.store.update_call(seq, ok=False, error=f"형식 오류: {error}")
         raise FormatError(f"{agent.name} 응답 형식 오류: {error}")
 
     def _call(self, request_id, step_index, agent, purpose, prompt):
@@ -120,21 +120,35 @@ class Orchestrator:
             if problem:
                 raise AgentUnavailable(f"Hermes를 안전하게 쓸 수 없습니다. {problem}")
             self._hermes_checked = True
-        timeout = HERMES_TIMEOUT if is_hermes else OPENCLAW_TIMEOUT
-        result = agent.run(prompt, is_hermes, timeout)
+        result, seq = self._run(request_id, step_index, agent, purpose, prompt)
         if not result.ok and result.retryable and is_hermes:
-            self._log(request_id, step_index, agent, purpose, result, result.error)
             self.ui.say(f"  {result.error}. 10초 뒤 다시 시도합니다.")
             self.sleep(10)
-            result = agent.run(prompt, is_hermes, timeout)
+            result, seq = self._run(request_id, step_index, agent, purpose, prompt)
         if not result.ok:
-            self._log(request_id, step_index, agent, purpose, result, result.error)
             hint = "" if is_hermes else " Ollama와 OpenClaw가 실행 중인지 `magent doctor`로 확인하세요."
             raise AgentUnavailable(result.error + "." * (not result.error.endswith(".")) + hint)
-        return result
+        return result, seq
 
-    def _log(self, request_id, step_index, agent, purpose, result, error):
-        self.store.log_call(request_id, step_index, agent.name, purpose, not error, result.seconds, error)
+    def _run(self, request_id, step_index, agent, purpose, prompt):
+        """한 번 부르고, 주고받은 내용을 활동 기록에 남긴다."""
+        self.before_call()
+        is_hermes = agent is self.hermes
+        seq = self.store.start_call(request_id, step_index, agent.name, purpose, prompt)
+        tools, started = [], time.monotonic()
+
+        def on_tool(name, label):
+            tools.append([name, label])
+            self.store.update_call(seq, tools=tools)
+            self.ui.say(f"    {tool_line(name, clip(label, 100))}")
+
+        try:
+            result = agent.run(prompt, is_hermes, HERMES_TIMEOUT if is_hermes else OPENCLAW_TIMEOUT, on_tool)
+        except BaseException:
+            self.store.update_call(seq, ok=False, seconds=time.monotonic() - started, error="중단됨")
+            raise
+        self.store.update_call(seq, ok=result.ok, seconds=result.seconds, error=result.error, response=result.text)
+        return result, seq
 
     # 노드가 쓰는 작업 --------------------------------------------------------
 

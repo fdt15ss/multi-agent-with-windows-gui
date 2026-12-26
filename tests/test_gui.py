@@ -175,7 +175,7 @@ class GuiTest(unittest.TestCase):
         self.open(hermes=["답"], openclaw=[PUBLIC, plan("text"), PASS])
         real = self.openclaw.run
 
-        def run(prompt, web, timeout):
+        def run(prompt, web, timeout, on_tool=None):
             if len(self.openclaw.prompts) == 1:
                 self.window.worker.stop()
             return real(prompt, web, timeout)
@@ -379,3 +379,49 @@ class GuiTest(unittest.TestCase):
         self.window.delete_selected()
         self.window.worker.busy = False
         self.assertEqual(len(self.requests()), 1)
+
+    def test_activity_shows_each_call(self):
+        self.open(hermes=["답변"], openclaw=[PUBLIC, plan("text"), PASS])
+        self.hermes.tools = [("web_search", "검색어")]
+        self.window.input.setPlainText("알려줘")
+        self.window.send()
+        self.wait()
+        table = self.window.calls
+        self.assertEqual([table.item(r, 0).text() for r in range(4)], ["OpenClaw", "OpenClaw", "Hermes", "OpenClaw"])
+        self.assertEqual([table.item(r, 1).text() for r in range(4)], ["공개 여부 판단", "계획", "작업", "검수"])
+        self.assertEqual(table.item(3, 3).text(), "합격")
+        table.setCurrentCell(2, 0)
+        shown = self.window.call_detail.toPlainText()
+        self.assertIn(self.hermes.prompts[0], shown)
+        self.assertIn("답변", shown)
+        self.assertIn("검색: 검색어", shown)
+        self.assertIn("Hermes 1번", self.window.call_totals.text())
+
+    def test_activity_updates_while_waiting_for_an_answer(self):
+        import threading
+        self.open(hermes=["답변"], openclaw=[PUBLIC, plan("text"), PASS])
+        gate, real = threading.Event(), self.hermes.run
+
+        def run(prompt, web, timeout, on_tool=None):
+            on_tool("web_search", "기다리는 검색")
+            gate.wait(10)
+            return real(prompt, web, timeout, on_tool)
+        self.hermes.run = run
+        self.addCleanup(gate.set)
+        self.window.clock.setInterval(20)
+        self.window.input.setPlainText("알려줘")
+        self.window.send()
+        self.wait(lambda: "기다리는 검색" in self.window.call_detail.toPlainText())
+        self.assertIn("기다리는 중", self.window.calls.item(2, 3).text())
+        self.window.calls.setCurrentCell(0, 0)
+        gate.set()
+        self.wait()
+        self.assertEqual(self.window.calls.rowCount(), 4)
+        self.assertEqual(self.window.calls.currentRow(), 0)
+
+    def test_activity_changes_with_the_request(self):
+        self.finish_requests("하나", "둘")
+        self.window.history.setCurrentRow(1)
+        self.assertEqual(self.window.calls.rowCount(), 3)
+        self.assertIn("하나", self.window.call_detail.toPlainText())
+        self.assertIn("외부로 보내지 않음", self.window.call_totals.text())

@@ -64,7 +64,7 @@ class Session:
 
 @contextlib.contextmanager
 def open_session(store: Store, ui: UI, data_dir: Path, ready, hermes=None, openclaw=None, *,
-                 need_agents: bool = True, wrap=lambda agent: agent) -> Iterator[Session]:
+                 need_agents: bool = True, before_call: Callable[[], None] = lambda: None) -> Iterator[Session]:
     """한 번에 하나만 열린다. 이미 열려 있으면 Busy."""
     with (_lock(data_dir), make_client() as client,
           contextlib.closing(sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)) as db):
@@ -76,8 +76,9 @@ def open_session(store: Store, ui: UI, data_dir: Path, ready, hermes=None, openc
         def problem(need_hermes: bool = False) -> str:
             return " ".join(f"{c.name}: {c.detail}" for c in ready(config, client, need_hermes) if not c.ok)
 
-        yield Session(Orchestrator(store, wrap(hermes), wrap(openclaw), ui, SqliteSaver(db),
-                                   check_hermes=lambda: problem(True), trash_dir=data_dir / "trash"), problem)
+        yield Session(Orchestrator(store, hermes, openclaw, ui, SqliteSaver(db),
+                                   check_hermes=lambda: problem(True), trash_dir=data_dir / "trash",
+                                   before_call=before_call), problem)
 
 
 def delete_requests(store: Store, rids: Iterable[str], data_dir: Path, results_dir: Path,

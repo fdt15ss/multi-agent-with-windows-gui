@@ -17,7 +17,7 @@ class RuleAgent:
     def __init__(self, name, plan_reply, actions=()):
         self.name, self.plan_reply, self.actions, self.prompts = name, plan_reply, list(actions), []
 
-    def run(self, prompt, web, timeout):
+    def run(self, prompt, web, timeout, on_tool=None):
         self.prompts.append(prompt)
         for mark, reply in (("보내도 되는지", PUBLIC), ("계획을 세운다", self.plan_reply), ("검수한다", PASS),
                             ("작업 목록을 제안한다", json.dumps({"actions": self.actions}))):

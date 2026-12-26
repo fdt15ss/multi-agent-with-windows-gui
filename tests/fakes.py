@@ -7,14 +7,17 @@ class FakeAgent:
         self.name = name
         self.replies = list(replies)
         self.prompts = []
+        self.tools = []  # 답하기 전에 쓴 것으로 알릴 도구
 
-    def run(self, prompt, web, timeout):
+    def run(self, prompt, web, timeout, on_tool=None):
         self.prompts.append(prompt)
         if not self.replies:
             raise AssertionError(f"{self.name}: 예상하지 못한 호출\n{prompt[:300]}")
         reply = self.replies.pop(0)
         if isinstance(reply, BaseException):
             raise reply
+        for tool in self.tools if on_tool else ():
+            on_tool(*tool)
         return reply if isinstance(reply, AgentResult) else AgentResult(True, reply, "", 0.1)
 
 

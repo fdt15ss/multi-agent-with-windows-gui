@@ -8,13 +8,14 @@ from pathlib import Path
 
 from .agents import make_client
 from .config import DATA_DIR, ConfigError, load_config
-from .graph import describe, printable
+from .graph import describe
 from .health import doctor, ensure_ready
 from .inputs import InputError
 from .prompts import clip
 from .report import write_result
 from .session import RESULTS_DIR, Busy, make_request, open_session
 from .store import Store
+from .text import printable
 
 STATUS = {"running": "중단됨 또는 진행 중", "applying": "파일 작업 중 끊김", "done": "완료",
           "failed": "실패", "cancelled": "취소"}
@@ -79,8 +80,8 @@ def _show(store, ui, rid, results_dir) -> int:
         ui.say(f"{s.index + 1}. [{state}] {clip(s.goal, 100)}" + (f" — {clip(s.reason, 300)}" if s.reason else ""))
     for name, key in (("Hermes", "hermes"), ("OpenClaw", "openclaw")):
         mine = [c for c in calls if c["agent"] == key]
-        errors = sum(not c["ok"] for c in mine)
-        ui.say(f"{name} 호출 {len(mine)}건, 오류 {errors}건, {sum(c['seconds'] for c in mine):.0f}초")
+        errors = sum(c["ok"] is False for c in mine)
+        ui.say(f"{name} 호출 {len(mine)}건, 오류 {errors}건, {sum(c['seconds'] or 0 for c in mine):.0f}초")
     _show_actions(store, ui, rid)
     if request.status in ("done", "failed", "cancelled"):
         _save_result(store, ui, rid, results_dir)
