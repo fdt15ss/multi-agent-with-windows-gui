@@ -13,6 +13,7 @@ from .agents import HERMES_TIMEOUT, OPENCLAW_TIMEOUT
 from .graph import build_graph
 from .inputs import CHUNK, read_attachment, split_text
 from .prompts import FormatError, clip
+from .sources import fetch_text
 from .store import Options, Request, Step, Store
 
 CONTEXT_LIMIT = 12000
@@ -34,12 +35,13 @@ class StepFailed(Exception):
 
 class Orchestrator:
     def __init__(self, store: Store, hermes, openclaw, ui: UI, checkpointer=None,
-                 check_hermes: Callable[[], str | None] = lambda: None, sleep=time.sleep):
+                 check_hermes: Callable[[], str | None] = lambda: None, fetch=fetch_text, sleep=time.sleep):
         self.store = store
         self.hermes = hermes
         self.openclaw = openclaw
         self.ui = ui
         self.sleep = sleep
+        self.fetch = fetch
         self.check_hermes = check_hermes
         self._hermes_checked = False
         self.graph = build_graph(self, checkpointer or InMemorySaver())

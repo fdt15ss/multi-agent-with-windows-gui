@@ -5,6 +5,7 @@ interrupt로 질문하는 노드는 재개할 때 처음부터 다시 실행되�
 from __future__ import annotations
 
 import functools
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -13,7 +14,8 @@ from langgraph.types import Command, interrupt
 from . import prompts
 from .inputs import InputError
 from .policy import initial_visibility
-from .prompts import FormatError, clip
+from .prompts import Claim, FormatError, Review, clip
+from .research import CONFIRMED, MAX_CLAIMS, UNREACHABLE, citation_problem, to_markdown, verify_claims
 
 if TYPE_CHECKING:
     from .orchestrator import Orchestrator
@@ -91,16 +93,16 @@ def build_graph(o: Orchestrator, checkpointer):
         o.ui.say("[계획] " + "  ".join(f"{s.index + 1}. {clip(s.goal, 60)}" for s in steps))
         return Command(goto="step")
 
-    @node("work", "finish")
+    @node("work", "research", "finish")
     def step(state):
         steps = o.store.steps(state["request_id"])
         if state["index"] >= len(steps):
             return Command(goto="finish")
         now = steps[state["index"]]
         o.ui.say(f"[{now.index + 1}/{len(steps)}] {clip(now.goal, 80)}")
-        if now.mode != "text":
+        if now.mode == "files":
             raise StepFailed("아직 지원하지 않는 작업입니다.")
-        return Command(goto="work")
+        return Command(goto={"text": "work", "research": "research"}[now.mode])
 
     @node("review", "ask_fallback")
     def work(state):
@@ -130,9 +132,15 @@ def build_graph(o: Orchestrator, checkpointer):
     def review(state):
         request, now = current(state)
         draft = state["draft"]
-        verdict = o.ask(request.id, now.index, o.openclaw, "review", prompts.review_prompt(
-            request.text, now.goal, clip(o.context_for(request, now.index), REVIEW_CONTEXT_LIMIT),
-            clip(draft, REVIEW_RESULT_LIMIT)), prompts.parse_review)
+        researched = [s for s in o.store.steps(request.id)[:now.index] if s.mode == "research"]
+        problem = researched and citation_problem(
+            draft, {c["url"] for s in researched for c in s.data["claims"] if c["verdict"] == CONFIRMED})
+        if problem:
+            verdict = Review(False, problem)
+        else:
+            verdict = o.ask(request.id, now.index, o.openclaw, "review", prompts.review_prompt(
+                request.text, now.goal, clip(o.context_for(request, now.index), REVIEW_CONTEXT_LIMIT),
+                clip(draft, REVIEW_RESULT_LIMIT)), prompts.parse_review)
         if len(draft) > REVIEW_RESULT_LIMIT:
             now.data["partial_review"] = True
         now.result = draft
@@ -144,6 +152,45 @@ def build_graph(o: Orchestrator, checkpointer):
         if state["attempt"]:
             raise StepFailed(f"재작업 후에도 검수에서 불합격했습니다: {verdict.reason}")
         return Command(goto="work", update={"attempt": 1, "feedback": verdict.reason})
+
+    @node("verify")
+    def research(state):
+        request, now = current(state)
+        o.ui.say(f"  {'재조사' if state['attempt'] else '조사'}: hermes")
+        kept = [c for c in now.data.get("claims", ()) if c["verdict"] == CONFIRMED]
+        found = o.ask(request.id, now.index, o.hermes, "research", prompts.claims_prompt(
+            request.text, now.goal, o.context_for(request, now.index), state.get("feedback", "")),
+            prompts.parse_claims)
+        now.data["claims"] = (kept + [asdict(c) for c in found])[:MAX_CLAIMS]
+        now.worker = o.hermes.name
+        o.store.update_step(request.id, now)
+        return Command(goto="verify")
+
+    @node("research", "step")
+    def verify(state):
+        request, now = current(state)
+        claims = [Claim(**c) for c in now.data["claims"]]
+        o.ui.say(f"  출처 확인: 주장 {sum(not c.verdict for c in claims)}개")
+
+        def judge(claim, text):
+            return o.ask(request.id, now.index, o.openclaw, "verify",
+                         prompts.verdict_prompt(claim, text), prompts.parse_verdict)
+
+        claims = [c for c in claims if c.verdict] + verify_claims([c for c in claims if not c.verdict], o.fetch, judge)
+        confirmed = [c for c in claims if c.verdict == CONFIRMED]
+        rejected = [c for c in claims if c.verdict not in (CONFIRMED, UNREACHABLE)]
+        now.data["claims"] = [asdict(c) for c in claims]
+        now.result = to_markdown(confirmed)
+        o.store.update_step(request.id, now)
+        o.ui.say(f"  확인 {len(confirmed)}개, 확인하지 못함 {len(claims) - len(confirmed)}개")
+        if state["attempt"] == 0 and (rejected or not confirmed):
+            problems = "\n".join(f"- {c.verdict}: {c.text} ({c.url})" for c in claims if c.verdict != CONFIRMED)
+            return Command(goto="research", update={"attempt": 1, "feedback":
+                           "다음 주장은 출처에서 확인되지 않았다. 이것을 대신할 주장만 새로 찾는다. "
+                           "이미 확인된 다른 주장은 다시 쓰지 않는다.\n" + problems})
+        if not confirmed:
+            raise StepFailed("출처에서 확인된 주장이 없습니다.")
+        return complete(state, now)
 
     @node()
     def finish(state):
