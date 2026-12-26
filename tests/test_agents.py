@@ -64,7 +64,7 @@ class AgentsTest(unittest.TestCase):
         self.assertEqual(str(request.url), "http://127.0.0.1:19789/v1/chat/completions")
         self.assertEqual(request.headers["authorization"], "Bearer KEY")
         self.assertEqual(json.loads(request.content), {
-            "model": "openclaw", "stream": False,
+            "model": "openclaw", "stream": False, "temperature": 0,
             "messages": [{"role": "user", "content": '안녕 "따옴표"\n둘째 줄'}]})
         self.assertEqual((result.ok, result.text), (True, "답"))
 

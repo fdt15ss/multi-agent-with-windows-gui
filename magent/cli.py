@@ -41,6 +41,17 @@ class ConsoleUI:
             print()
             return False
 
+    def ask(self, questions: Sequence[str]) -> list[str]:
+        self.say("의뢰를 처리하기 전에 확인할 것이 있습니다. 그냥 Enter를 누르면 알아서 정합니다.")
+        answers = []
+        for question in questions:
+            self.say(f"- {question}")
+            try:
+                answers.append(input("  답: "))
+            except EOFError:  # 입력할 사람이 없다
+                answers.append("")
+        return answers
+
 
 def _parse(argv: list[str]):
     """(명령, 값)을 반환한다. 의뢰이면 명령은 'run'이다."""

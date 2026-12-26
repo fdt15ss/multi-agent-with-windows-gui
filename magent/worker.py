@@ -21,6 +21,7 @@ class Worker(QObject):
     started = Signal(str)  # 의뢰 번호. 이때부터 의뢰가 기록에 있다
     said = Signal(str)
     asked = Signal(str, list)  # 받는 쪽은 반드시 answer를 불러야 한다
+    questioned = Signal(list)  # 받는 쪽은 반드시 answer를 불러야 한다
     finished = Signal(str)  # 안내할 문제. 없으면 빈 문자열
 
     def __init__(self, data_dir: Path, results_dir: Path, hermes, openclaw, ready):
@@ -46,8 +47,8 @@ class Worker(QObject):
     def stop(self) -> None:
         self.stopping.set()
 
-    def answer(self, yes: bool) -> None:
-        self._answers.put(bool(yes))
+    def answer(self, value: bool | list[str]) -> None:
+        self._answers.put(value)
 
     def wait_for_files(self) -> None:
         while self.touching_files and self._thread.is_alive():
@@ -68,10 +69,17 @@ class Worker(QObject):
     def confirm(self, question: str, lines: Sequence[str] = ()) -> bool:
         self._check_stop()
         self.asked.emit(question, list(lines))
-        yes = self._answers.get()
+        yes = bool(self._answers.get())
         self._check_stop()  # 질문 중에 중단했으면 거절이 아니라 중단이다
         self.touching_files = yes and bool(lines)
         return yes
+
+    def ask(self, questions: Sequence[str]) -> list[str]:
+        self._check_stop()
+        self.questioned.emit(list(questions))
+        answers = self._answers.get()
+        self._check_stop()
+        return answers
 
     def _check_stop(self) -> None:
         self.touching_files = False

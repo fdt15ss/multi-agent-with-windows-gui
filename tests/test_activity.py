@@ -13,6 +13,8 @@ class ActivityTest(unittest.TestCase):
     def test_summaries_are_readable(self):
         for purpose, response, expected in (
                 ("visibility", {"visibility": "public"}, "공개"),
+                ("clarify", {"questions": []}, "질문 없음"),
+                ("clarify", {"questions": ["a", "b"]}, "질문 2개"),
                 ("plan", {"kind": "write", "steps": [{}, {}]}, "2단계"),
                 ("review", {"verdict": "pass", "reason": ""}, "합격"),
                 ("review", {"verdict": "fail", "reason": "출처 없음"}, "불합격: 출처 없음"),

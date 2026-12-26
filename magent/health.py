@@ -1,6 +1,8 @@
 """에이전트 서버의 연결, 인증, 도구 제한 점검."""
+import contextlib
 import subprocess
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -24,6 +26,29 @@ def wake_wsl(distro: str) -> None:
                        creationflags=subprocess.CREATE_NO_WINDOW)  # 창에서 부를 때 콘솔이 깜빡이지 않게
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+@contextlib.contextmanager
+def keep_wsl(distro: str) -> Iterator[None]:
+    """열린 터미널이 없으면 WSL은 약 15초 뒤 서버와 함께 꺼진다. 의뢰를 처리하는 동안 켜 둔다."""
+    try:
+        # cat은 입력이 닫히면 끝나므로, 이 프로그램이 갑자기 꺼져도 남지 않는다.
+        holder = subprocess.Popen(["wsl.exe", "-d", distro, "--exec", "cat"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            holder.stdin.close()
+        try:
+            holder.wait(5)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait()
 
 
 def _alive(agent: AgentConfig, client: httpx.Client) -> bool:

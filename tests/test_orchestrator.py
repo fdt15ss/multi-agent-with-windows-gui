@@ -49,7 +49,8 @@ class FlowCase(unittest.TestCase):
         return self.orch.execute(self.rid)
 
     def purposes(self):
-        return [(c["agent"], c["purpose"]) for c in self.store.calls(self.rid)]
+        return [(c["agent"], c["purpose"]) for c in self.store.calls(self.rid)
+                if c["purpose"] != "clarify"]
 
     def error(self):
         return self.store.get(self.rid).error
@@ -192,7 +193,7 @@ class OrchestratorTest(FlowCase):
             original = self.openclaw.run
             self.openclaw.run = lambda *a: (seen.append(tracing_is_enabled()), original(*a))[1]
             self.orch.execute(self.orch.submit("비밀", Options(private=True)))
-        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(seen), 4)  # 질문 판단, 계획, 작업, 검수
         self.assertFalse(any(seen))
 
     def test_long_attachment_is_summarized_locally(self):
@@ -244,7 +245,7 @@ class OrchestratorTest(FlowCase):
 
     def test_calls_keep_what_was_sent_and_received(self):
         self.run_flow(hermes=["답변"], openclaw=[PUBLIC, "형식이 틀린 답", plan("text"), PASS])
-        calls = self.store.calls(self.rid)
+        calls = [c for c in self.store.calls(self.rid) if c["purpose"] != "clarify"]
         self.assertEqual([c["prompt"] for c in calls if c["agent"] == "hermes"], self.hermes.prompts)
         self.assertEqual([c["prompt"] for c in calls if c["agent"] == "openclaw"], self.openclaw.prompts)
         self.assertEqual([c["ok"] for c in calls], [True, False, True, True, True])

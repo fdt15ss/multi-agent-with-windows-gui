@@ -48,6 +48,7 @@ def openclaw(keys):
     models = json.loads(run("openclaw", "config", "get", "models", "--json"))
     # 목록에 없는 모델은 읽을 길이를 알 수 없어 긴 첨부가 잘릴 수 있으므로 직접 등록한다.
     known = models["providers"]["ollama"]["models"]
+    models["providers"]["ollama"]["apiKey"] = "ollama-local"  # 읽어 온 값은 가려져 있고, 로컬 Ollama에는 키가 필요 없다
     if all(m["id"] != MODEL for m in known):
         known.insert(0, {"id": MODEL, "name": MODEL, "api": "ollama", "reasoning": True, "input": ["text"],
                          "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
@@ -59,6 +60,7 @@ def openclaw(keys):
             "model": {"primary": f"ollama/{MODEL}"},
             "workspace": str(HOME / ".openclaw" / "workspace-magent"),
             "skipBootstrap": True,
+            "thinkingDefault": "off",  # 켜 두면 짧은 판단에도 가끔 1분 넘게 걸린다
         }},
         "tools": {"deny": ["*"]},
         "gateway": {

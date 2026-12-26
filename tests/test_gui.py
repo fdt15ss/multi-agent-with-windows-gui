@@ -13,7 +13,7 @@ from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QApplication
 
 from magent.cli import main as cli_main
-from magent.gui import ApprovalDialog, Window
+from magent.gui import ApprovalDialog, QuestionDialog, Window
 from magent.health import Check
 from magent.session import _lock
 from magent.store import ActionRow, Options, Store
@@ -387,10 +387,10 @@ class GuiTest(unittest.TestCase):
         self.window.send()
         self.wait()
         table = self.window.calls
-        self.assertEqual([table.item(r, 0).text() for r in range(4)], ["OpenClaw", "OpenClaw", "Hermes", "OpenClaw"])
-        self.assertEqual([table.item(r, 1).text() for r in range(4)], ["공개 여부 판단", "계획", "작업", "검수"])
-        self.assertEqual(table.item(3, 3).text(), "합격")
-        table.setCurrentCell(2, 0)
+        self.assertEqual([table.item(r, 0).text() for r in range(5)], ["OpenClaw"] * 3 + ["Hermes", "OpenClaw"])
+        self.assertEqual([table.item(r, 1).text() for r in range(5)], ["질문 판단", "공개 여부 판단", "계획", "작업", "검수"])
+        self.assertEqual(table.item(4, 3).text(), "합격")
+        table.setCurrentCell(3, 0)
         shown = self.window.call_detail.toPlainText()
         self.assertIn(self.hermes.prompts[0], shown)
         self.assertIn("답변", shown)
@@ -412,16 +412,53 @@ class GuiTest(unittest.TestCase):
         self.window.input.setPlainText("알려줘")
         self.window.send()
         self.wait(lambda: "기다리는 검색" in self.window.call_detail.toPlainText())
-        self.assertIn("기다리는 중", self.window.calls.item(2, 3).text())
+        self.assertIn("기다리는 중", self.window.calls.item(3, 3).text())
         self.window.calls.setCurrentCell(0, 0)
         gate.set()
         self.wait()
-        self.assertEqual(self.window.calls.rowCount(), 4)
+        self.assertEqual(self.window.calls.rowCount(), 5)
         self.assertEqual(self.window.calls.currentRow(), 0)
 
     def test_activity_changes_with_the_request(self):
         self.finish_requests("하나", "둘")
         self.window.history.setCurrentRow(1)
-        self.assertEqual(self.window.calls.rowCount(), 3)
+        self.assertEqual(self.window.calls.rowCount(), 4)
         self.assertIn("하나", self.window.call_detail.toPlainText())
         self.assertIn("외부로 보내지 않음", self.window.call_totals.text())
+
+    def ask_for_food(self, reply):
+        self.open(hermes=["김치찌개"], openclaw=[PUBLIC, plan("text"), PASS])
+        self.openclaw.clarify = ['{"questions":["재료는?"]}']
+        self.window.ask_questions = reply
+        self.window.input.setPlainText("밥 차려줘")
+        self.window.send()
+        self.wait()
+
+    def test_question_is_shown_and_answer_is_used(self):
+        self.ask_for_food(lambda questions: self.asked.append(questions) or ["김치"])
+        self.assertEqual(self.asked, [["재료는?"]])
+        self.assertIn("김치", self.hermes.prompts[0])
+        self.assertIn("재료는?", self.window.result.toPlainText())
+
+    def test_stop_during_question_keeps_it_for_later(self):
+        self.ask_for_food(lambda questions: self.window.worker.stop() or [""])
+        self.assertEqual(self.requests()[0].status, "running")
+        self.assertEqual(self.requests()[0].answers, [])
+
+    def test_question_dialog(self):
+        def answers_of(action):
+            dialog = QuestionDialog(None, ["<b>재료는?</b>", "몇 명?"])
+            self.assertEqual(dialog.labels[0].textFormat(), Qt.TextFormat.PlainText)
+            QTimer.singleShot(0, lambda: action(dialog))
+            dialog.exec()
+            return dialog.answers()
+
+        def fill(dialog):
+            dialog.fields[0].setText(" 김치 ")
+            dialog.accept()
+        self.assertEqual(answers_of(fill), ["김치", ""])
+
+        def fill_then_skip(dialog):
+            dialog.fields[0].setText("김치")
+            dialog.reject()
+        self.assertEqual(answers_of(fill_then_skip), ["", ""])

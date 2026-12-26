@@ -10,6 +10,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .agents import HermesAgent, OpenClawAgent, make_client
 from .config import load_config
+from .health import keep_wsl
 from .inputs import InputError, read_attachment
 from .orchestrator import UI, Orchestrator
 from .store import Options, Store
@@ -67,10 +68,12 @@ def open_session(store: Store, ui: UI, data_dir: Path, ready, hermes=None, openc
                  need_agents: bool = True, before_call: Callable[[], None] = lambda: None) -> Iterator[Session]:
     """한 번에 하나만 열린다. 이미 열려 있으면 Busy."""
     with (_lock(data_dir), make_client() as client,
-          contextlib.closing(sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)) as db):
+          contextlib.closing(sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)) as db,
+          contextlib.ExitStack() as held):
         config = None
         if hermes is None and need_agents:
             config = load_config()
+            held.enter_context(keep_wsl(config.distro))
             hermes, openclaw = HermesAgent(config.hermes, client), OpenClawAgent(config.openclaw, client)
 
         def problem(need_hermes: bool = False) -> str:

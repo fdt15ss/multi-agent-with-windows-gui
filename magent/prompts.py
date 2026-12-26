@@ -35,6 +35,16 @@ class Claim:
     verdict: str = ""
 
 
+class _Questions(BaseModel):
+    questions: list[Text] = Field(max_length=3)
+
+    @model_validator(mode="after")
+    def _korean_only(self):
+        if any("\u4e00" <= c <= "\u9fff" for q in self.questions for c in q):  # 로컬 모델이 가끔 중국어를 섞는다
+            raise ValueError("질문에 한자나 중국어를 쓰지 않습니다")
+        return self
+
+
 class _Visibility(BaseModel):
     visibility: Literal["public", "private", "unsure"]
 
@@ -111,6 +121,10 @@ def _parse(model, text):
         raise FormatError(f"{'.'.join(map(str, first['loc']))}: {first['msg']}") from None
 
 
+def parse_questions(text: str) -> list[str]:
+    return _parse(_Questions, text).questions
+
+
 def parse_visibility(text: str) -> str:
     return _parse(_Visibility, text).visibility
 
@@ -164,6 +178,22 @@ def _join(*parts: str) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+def clarify_prompt(request: str, context: str) -> str:
+    return _join(
+        "아래 의뢰를 처리하기 전에 사용자에게 꼭 물어야 할 것이 있는지 판단한다. 의뢰를 수행하지는 않는다.",
+        "다음을 모두 만족하는 것만 묻는다.\n- 의뢰나 자료에 없고, 사용자만 안다\n"
+        "- 모르면 누구에게나 똑같은, 쓸모없는 결과가 나온다",
+        "조사, 비교, 설명, 방법 안내, 받은 자료 정리, 파일 정리는 물을 것이 없다. 비교 기준, 대상 제품, 분량, 형식, "
+        "말투, 용도, 폴더 이름은 알아서 정할 수 있으므로 묻지 않는다.",
+        "물을 때는 가장 중요한 것부터 최대 3개, 한 질문에 한 가지만, 짧은 한국어 존댓말로 쓴다. 한자나 중국어는 섞지 않는다.",
+        '예:\n- "선물 골라줘" → {"questions":["누구에게 줄 선물인가요?","예산은 얼마인가요?"]}\n'
+        '- "운동 계획 세워줘" → {"questions":["운동 목적이 무엇인가요?","일주일에 며칠 할 수 있나요?"]}\n'
+        '- "무선 이어폰 3종을 비교해줘" → {"questions":[]}\n- "엑셀 중복 제거 방법 알려줘" → {"questions":[]}\n'
+        '- "사진을 날짜별 폴더로 정리해줘" → {"questions":[]}',
+        f"의뢰:\n{request}", context and _data(context), JSON_ONLY,
+        '물을 것이 없으면 {"questions":[]}, 있으면 {"questions":["질문"]}')
+
+
 def visibility_prompt(request: str) -> str:
     return _join(
         "아래 의뢰를 외부 클라우드 모델에 보내도 되는지 판정한다. 의뢰를 수행하지는 않는다.",
@@ -183,6 +213,7 @@ def plan_prompt(request: str, visibility: str, has_dir: bool) -> str:
         "" if has_dir else "작업할 폴더가 지정되지 않았으므로 files 단계를 쓰지 않는다. 단, 의뢰가 실제로 "
                            "파일을 옮기거나 정리해 달라는 것이면 kind를 files로 답한다.",
         "비공개 의뢰이므로 research 단계를 쓰지 않는다." if visibility == "private" else "",
+        "사용자에게 묻거나 확인받는 단계는 만들지 않는다. 필요한 질문은 이미 끝났다.",
         f"의뢰:\n{request}", JSON_ONLY,
         '{"kind":"research|write|files|other","steps":[{"goal":"이 단계의 목표","mode":"research|text|files"}]}')
 
@@ -202,6 +233,7 @@ def work_prompt(request: str, goal: str, context: str, feedback: str = "") -> st
         "인사말이나 진행 설명은 쓰지 않는다.",
         "파일 변경, 메시지 전송, 결제, 설치, 프로그램 실행은 할 수 없다. 실제로 실행하지 않은 일을 했다고 쓰지 말고, "
         "필요하면 방법이나 초안만 제공한다. 모르는 내용은 지어내지 말고 모른다고 쓴다.",
+        "사용자는 지금 답할 수 없으므로 되묻지 않는다. 정해지지 않은 것은 합리적으로 정하고 무엇을 가정했는지 짧게 밝힌다.",
         f"의뢰:\n{request}", f"이 단계의 목표:\n{goal}", context and _data(context), _feedback(feedback))
 
 
@@ -209,7 +241,7 @@ def review_prompt(request: str, goal: str, context: str, result: str) -> str:
     return _join(
         "다른 작업자의 결과를 검수한다. 직접 고치지 않는다. 다음 중 하나라도 해당하면 fail이다.\n"
         "- 목표를 수행하지 않았거나 핵심이 빠졌다\n- 참고 자료와 모순되거나, 참고 자료에 있다고 하면서 없는 내용을 썼다\n"
-        "- 실행하지 않은 일을 했다고 썼다",
+        "- 실행하지 않은 일을 했다고 썼다\n- 결과물 대신 사용자에게 되묻기만 했다",
         "취향이나 사소한 표현은 불합격 이유가 아니다. '[잘림]' 표시는 검수용으로 줄인 것이므로 문제가 아니다.",
         f"의뢰:\n{request}", f"목표:\n{goal}",
         _data(_join(context and f"[참고 자료]\n{context}", f"[검수할 결과]\n{result}")),

@@ -29,6 +29,7 @@ BATCH = 40
 class UI(Protocol):
     def say(self, message: str) -> None: ...
     def confirm(self, question: str, lines: Sequence[str] = ()) -> bool: ...
+    def ask(self, questions: Sequence[str]) -> list[str]: ...  # 빈 답은 알아서 정하라는 뜻
 
 
 class AgentUnavailable(Exception):
@@ -95,7 +96,9 @@ class Orchestrator:
             "파일 작업 일부를 되돌리지 못했습니다." if problems else "파일 작업을 되돌렸습니다."))
         return problems
 
-    def _answer(self, ask: dict) -> bool:
+    def _answer(self, ask: dict) -> bool | list[str]:
+        if "questions" in ask:
+            return [clip(a.strip(), 1000) for a in self.ui.ask(ask["questions"])]
         return self.ui.confirm(ask["question"], ask.get("lines", ()))
 
     # 에이전트 호출 ----------------------------------------------------------
@@ -152,9 +155,18 @@ class Orchestrator:
 
     # 노드가 쓰는 작업 --------------------------------------------------------
 
+    def questions_for(self, request: Request) -> list[str]:
+        """처리하기 전에 사용자에게 물을 것. 외부로 보내도 되는지 정하기 전이므로 로컬 모델에게만 묻는다."""
+        try:
+            return self.ask(request.id, None, self.openclaw, "clarify", prompts.clarify_prompt(
+                request.text, clip(request.context or "", CONTEXT_LIMIT)),
+                prompts.parse_questions)
+        except FormatError:
+            return []  # 질문은 없어도 처리할 수 있다
+
     def classify(self, request: Request) -> str:
         return self.ask(request.id, None, self.openclaw, "visibility",
-                        prompts.visibility_prompt(request.text), prompts.parse_visibility)
+                        prompts.visibility_prompt(request.full_text), prompts.parse_visibility)
 
     def load_context(self, request: Request) -> str:
         """첨부를 읽는다. 합쳐서 한도를 넘으면 한도에 들어올 때까지 로컬 모델로 요약한다."""
@@ -176,7 +188,7 @@ class Orchestrator:
         options, private = request.options, request.visibility == "private"
         try:
             plan = self.ask(request.id, None, self.openclaw, "plan",
-                            prompts.plan_prompt(request.text, request.visibility, bool(options.dir)),
+                            prompts.plan_prompt(request.full_text, request.visibility, bool(options.dir)),
                             prompts.parse_plan)
             kind, steps = plan.kind, plan.steps
         except FormatError:
@@ -237,14 +249,14 @@ class Orchestrator:
         for at in range(0, len(entries), BATCH):
             batch = entries[at:at + BATCH]
             raw = self.ask(request.id, step.index, self.openclaw, "propose",
-                           prompts.files_prompt(request.text, batch, folders, context, feedback), prompts.parse_actions)
+                           prompts.files_prompt(request.full_text, batch, folders, context, feedback), prompts.parse_actions)
             listing = "\n".join(json.dumps(e, ensure_ascii=False) for e in batch)
             result = "\n".join(json.dumps(a, ensure_ascii=False) for a in raw) or "바꿀 파일 없음"
             if len(result) > REVIEW_RESULT_LIMIT:
                 step.data["partial_review"] = True
             seen = clip("\n\n".join(filter(None, [listing, context])), CONTEXT_LIMIT)
             review = self.ask(request.id, step.index, self.openclaw, "review", prompts.plan_review_prompt(
-                request.text, seen, clip(result, REVIEW_RESULT_LIMIT)), prompts.parse_review)
+                request.full_text, seen, clip(result, REVIEW_RESULT_LIMIT)), prompts.parse_review)
             if not review.passed:
                 problems.append(review.reason)
             merged += raw

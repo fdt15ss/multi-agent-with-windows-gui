@@ -3,7 +3,7 @@ from .prompts import FormatError, extract_json
 from .text import printable
 
 AGENTS = {"hermes": "Hermes", "openclaw": "OpenClaw"}
-PURPOSES = {"visibility": "공개 여부 판단", "summary": "첨부 요약", "plan": "계획", "work": "작업", "review": "검수",
+PURPOSES = {"clarify": "질문 판단", "visibility": "공개 여부 판단", "summary": "첨부 요약", "plan": "계획", "work": "작업", "review": "검수",
             "research": "조사", "verify": "출처 확인", "propose": "파일 작업 제안"}
 TOOLS = {"web_search": "검색", "web_extract": "페이지 열기"}
 
@@ -20,6 +20,8 @@ def _short(text: str, limit: int = 120) -> str:
 def _meaning(purpose: str, data: dict) -> str:
     if purpose == "visibility":
         return {"public": "공개", "private": "비공개", "unsure": "확실하지 않음"}[data["visibility"]]
+    if purpose == "clarify":
+        return f"질문 {len(data['questions'])}개" if data["questions"] else "질문 없음"
     if purpose == "plan":
         return f"{len(data['steps'])}단계"
     if purpose == "review":

@@ -69,3 +69,19 @@ class StoreTest(unittest.TestCase):
         self.store = Store(self.path)
         call = self.store.calls("r")[0]
         self.assertEqual((call["ok"], call["prompt"], call["response"], call["tools"]), (True, None, None, []))
+
+    def test_old_requests_have_no_answers(self):
+        import sqlite3
+        self.store.close()
+        self.path.unlink()
+        db = sqlite3.connect(self.path)
+        db.execute("CREATE TABLE requests (id TEXT PRIMARY KEY, text TEXT NOT NULL, options TEXT NOT NULL, "
+                   "status TEXT NOT NULL, visibility TEXT, kind TEXT, context TEXT, error TEXT NOT NULL)")
+        db.execute("""INSERT INTO requests VALUES ('r','의뢰','{"private":false,"files":[],"dir":null}','done',
+                   'public','write','','')""")
+        db.commit()
+        db.close()
+        self.store = Store(self.path)
+        self.assertEqual((self.store.get("r").answers, self.store.get("r").full_text), ([], "의뢰"))
+        self.store.update("r", answers=[["언제?", "내일"]])
+        self.assertEqual(self.store.get("r").answers, [["언제?", "내일"]])

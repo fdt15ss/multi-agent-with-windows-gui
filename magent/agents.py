@@ -31,6 +31,7 @@ OnTool = Callable[[str, str], None]  # 도구 이름, 검색어나 주소
 class _Agent:
     name = ""
     stream = False
+    options: dict = {}
 
     def __init__(self, config: AgentConfig, client: httpx.Client):
         self.config = config
@@ -52,7 +53,7 @@ class _Agent:
                 "POST", self.config.base_url + "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {self.config.key}"},
                 json={"model": self.config.model, "stream": self.stream,
-                      "messages": [{"role": "user", "content": prompt}]},
+                      "messages": [{"role": "user", "content": prompt}], **self.options},
                 timeout=httpx.Timeout(timeout, connect=10),
             ) as response:
                 # 서버의 오류 본문에는 키나 프롬프트가 섞일 수 있어 상태 코드만 남긴다.
@@ -115,6 +116,7 @@ class HermesAgent(_Agent):
 
 class OpenClawAgent(_Agent):
     name = "openclaw"
+    options = {"temperature": 0}  # 같은 의뢰에는 같은 판단을 하게 하고, 중국어가 섞이는 것을 줄인다
 
     def run(self, prompt: str, web: bool, timeout: int, on_tool: OnTool | None = None) -> AgentResult:
         if web:

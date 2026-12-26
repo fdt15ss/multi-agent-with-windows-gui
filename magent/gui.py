@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QShortcut, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QStackedWidget, QTableWidget,
     QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -123,6 +123,41 @@ class ApprovalDialog(QDialog):
         cancel.setFocus()
 
 
+class QuestionDialog(QDialog):
+    """처리하기 전에 물을 것을 보여준다. 건너뛰거나 창을 닫으면 모두 빈 답이 된다."""
+
+    def __init__(self, parent, questions: list[str]):
+        super().__init__(parent)
+        self.setWindowTitle("확인할 것이 있습니다")
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        self.labels, self.fields = [], []
+        for question in questions:
+            label, field = _label(), QLineEdit()
+            label.setText(printable(question))
+            field.setMaxLength(1000)
+            layout.addWidget(label)
+            layout.addWidget(field)
+            layout.addSpacing(8)
+            self.labels.append(label)
+            self.fields.append(field)
+        note = _label("hint")
+        note.setText("비워 둔 질문은 알아서 정합니다.")
+        send = _button("답하고 계속", self.accept)
+        send.setDefault(True)
+        skip = _button("모두 건너뛰기", self.reject)
+        skip.setAutoDefault(False)
+        buttons = QHBoxLayout()
+        buttons.addWidget(note, 1)
+        buttons.addWidget(skip)
+        buttons.addWidget(send)
+        layout.addLayout(buttons)
+
+    def answers(self) -> list[str]:
+        accepted = self.result() == QDialog.DialogCode.Accepted
+        return [field.text().strip() if accepted else "" for field in self.fields]
+
+
 class Window(QWidget):
     servers_checked = Signal(str)
 
@@ -141,6 +176,7 @@ class Window(QWidget):
         self.worker.started.connect(self._on_started)
         self.worker.said.connect(self._on_said)
         self.worker.asked.connect(lambda question, lines: self.worker.answer(self.ask_user(question, lines)))
+        self.worker.questioned.connect(lambda questions: self.worker.answer(self.ask_questions(questions)))
         self.worker.finished.connect(self._on_finished)
         self.servers_checked.connect(self._on_servers)
         self.clock = QTimer(self, interval=1000)
@@ -552,6 +588,12 @@ class Window(QWidget):
         if lines:
             return ApprovalDialog(self, question, lines).exec() == QDialog.DialogCode.Accepted
         return self._yes_no(question)
+
+    def ask_questions(self, questions: list[str]) -> list[str]:
+        QApplication.alert(self)
+        dialog = QuestionDialog(self, questions)
+        dialog.exec()
+        return dialog.answers()
 
     def _yes_no(self, question: str) -> bool:
         box = QMessageBox(QMessageBox.Icon.Question, "magent", question, parent=self)

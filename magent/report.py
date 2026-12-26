@@ -29,6 +29,7 @@ def render_result(request: Request, steps: list[Step]) -> str:
 
 def render_body(request: Request, steps: list[Step]) -> str:
     parts = [f"**이유:** {request.error}"] if request.error else []
+    parts += [f"**확인한 내용:** {q} → {a or '(답하지 않음)'}" for q, a in request.answers]
     parts += [f"> {label}" for label in _labels(request, steps)]
     done = [s for s in steps if s.status == "done"]
     if done:

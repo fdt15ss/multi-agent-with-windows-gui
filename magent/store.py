@@ -10,7 +10,7 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, text TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL,
-  visibility TEXT, kind TEXT, context TEXT, error TEXT NOT NULL);
+  visibility TEXT, kind TEXT, context TEXT, error TEXT NOT NULL, answers TEXT);
 CREATE TABLE IF NOT EXISTS steps (
   request_id TEXT, idx INTEGER, goal TEXT, mode TEXT, status TEXT, result TEXT,
   reason TEXT, worker TEXT, data TEXT, PRIMARY KEY (request_id, idx));
@@ -52,6 +52,16 @@ class Request:
     kind: str | None
     context: str | None
     error: str
+    answers: list = field(default_factory=list)  # [질문, 답]의 목록
+
+    @property
+    def full_text(self) -> str:
+        """에이전트에게 보여줄 의뢰. 사용자에게 물어 확인한 내용을 포함한다."""
+        if not self.answers:
+            return self.text
+        lines = (f"- 질문: {q}\n  답: {a or '(답하지 않음. 합리적으로 정하고 무엇을 가정했는지 밝힌다.)'}"
+                 for q, a in self.answers)
+        return self.text + "\n\n[사용자에게 확인한 내용]\n" + "\n".join(lines)
 
 
 @dataclass
@@ -78,6 +88,8 @@ class Store:
         for name in ("prompt", "response", "tools"):  # 주고받은 내용을 저장하지 않던 때의 기록을 이어 쓴다
             if name not in columns:
                 self.db.execute(f"ALTER TABLE calls ADD COLUMN {name} TEXT")
+        if "answers" not in {row[1] for row in self.db.execute("PRAGMA table_info(requests)")}:
+            self.db.execute("ALTER TABLE requests ADD COLUMN answers TEXT")
 
     def close(self) -> None:
         self.db.close()
@@ -87,14 +99,15 @@ class Store:
         with self.db:
             last = self.db.execute("SELECT max(id) FROM requests WHERE id LIKE ?", (day + "-%",)).fetchone()[0]
             rid = f"{day}-{int(last[9:]) + 1 if last else 1:04d}"
-            self.db.execute("INSERT INTO requests VALUES (?,?,?,'running',NULL,NULL,NULL,'')",
+            self.db.execute("INSERT INTO requests VALUES (?,?,?,'running',NULL,NULL,NULL,'',NULL)",
                             (rid, text, _dump(asdict(options))))
         return rid
 
     @staticmethod
     def _request(row) -> Request:
         o = json.loads(row[2])
-        return Request(row[0], row[1], Options(o["private"], tuple(o["files"]), o["dir"]), *row[3:])
+        return Request(row[0], row[1], Options(o["private"], tuple(o["files"]), o["dir"]), *row[3:8],
+                       json.loads(row[8] or "[]"))
 
     def get(self, rid: str) -> Request:
         row = self.db.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
@@ -117,6 +130,8 @@ class Store:
             self.db.execute(f"UPDATE {table} SET {sets} WHERE {where}", (*fields.values(), *keys))
 
     def update(self, rid: str, **fields) -> None:
+        if "answers" in fields:
+            fields["answers"] = _dump(fields["answers"])
         self._set("requests", "id=?", (rid,), fields)
 
     def save_steps(self, rid: str, steps: list[Step]) -> None:

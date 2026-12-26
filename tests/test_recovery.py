@@ -6,7 +6,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from magent.agents import AgentResult
 from magent.orchestrator import Orchestrator
 from magent.store import Options
-from tests.fakes import FakeUI
+from tests.fakes import CLARIFY, FakeUI
 from tests.test_actions import act, snapshot
 from tests.test_orchestrator import PASS, PUBLIC, FlowCase, plan
 
@@ -19,7 +19,7 @@ class RuleAgent:
 
     def run(self, prompt, web, timeout, on_tool=None):
         self.prompts.append(prompt)
-        for mark, reply in (("보내도 되는지", PUBLIC), ("계획을 세운다", self.plan_reply), ("검수한다", PASS),
+        for mark, reply in ((CLARIFY, '{"questions":["언제?"]}'), ("보내도 되는지", PUBLIC), ("계획을 세운다", self.plan_reply), ("검수한다", PASS),
                             ("작업 목록을 제안한다", json.dumps({"actions": self.actions}))):
             if mark in prompt:
                 return AgentResult(True, reply, "", 0.1)
@@ -42,6 +42,7 @@ class RecoveryTest(FlowCase):
         self.openclaw = RuleAgent("openclaw", plan_reply, actions)
         self.hermes = RuleAgent("hermes", plan_reply)
         self.ui = FakeUI(answers)
+        self.ui.replies = [["내일"]]
         return Orchestrator(self.store, self.hermes, self.openclaw, self.ui, self.saver,
                             trash_dir=self.dir / "trash", sleep=self.slept.append)
 

@@ -95,7 +95,7 @@ class CliTest(unittest.TestCase):
         rid = self.output().split()[0]
         self.assertEqual(self.run_main("show", rid), 0)
         self.assertIn("Hermes 호출 0건", self.output())
-        self.assertIn("OpenClaw 호출 3건", self.output())
+        self.assertIn("OpenClaw 호출 4건", self.output())
 
     def test_interrupt_then_resume(self):
         code = self.run_main("a", hermes=[KeyboardInterrupt()], openclaw=[PUBLIC, plan("text")])

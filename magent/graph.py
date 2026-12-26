@@ -33,6 +33,7 @@ class State(TypedDict, total=False):
     draft: str
     use_openclaw: bool
     failure: str
+    questions: list[str]
 
 
 def describe(rows) -> list[str]:
@@ -77,9 +78,29 @@ def build_graph(o: Orchestrator, checkpointer):
     def set_visibility(request_id, visibility):
         o.store.update(request_id, visibility=visibility)
         o.ui.say("[분류] " + ("공개" if visibility == "public" else "비공개 (이 컴퓨터에서만 처리)"))
-        return Command(goto="prepare")
+        return Command(goto="plan")
 
-    @node("ask_public", "prepare")
+    @node("clarify")
+    def prepare(state):
+        request = o.store.get(state["request_id"])
+        o.store.update(request.id, context=o.load_context(request))
+        return Command(goto="clarify")
+
+    @node("ask_user", "judge")
+    def clarify(state):
+        request = o.store.get(state["request_id"])
+        # 폴더 정리는 실행 전에 전체 목록을 보여주고 승인받으므로 따로 묻지 않는다.
+        questions = [] if request.options.dir else o.questions_for(request)
+        return Command(goto="ask_user", update={"questions": questions}) if questions else Command(goto="judge")
+
+    @node("judge")
+    def ask_user(state):
+        answers = interrupt({"questions": state["questions"]})
+        o.store.update(state["request_id"], answers=[list(pair) for pair in zip(state["questions"], answers)])
+        return Command(goto="judge")
+
+    # 답에 개인정보가 있을 수 있으므로 질문을 마친 뒤에 공개 여부를 정한다.
+    @node("ask_public", "plan")
     def judge(state):
         request = o.store.get(state["request_id"])
         visibility = initial_visibility(request.options, lambda: o.classify(request))
@@ -87,16 +108,10 @@ def build_graph(o: Orchestrator, checkpointer):
             return Command(goto="ask_public")
         return set_visibility(request.id, visibility)
 
-    @node("prepare")
+    @node("plan")
     def ask_public(state):
         yes = interrupt({"question": "개인정보가 있는지 확실하지 않습니다. 외부 모델에 보내도 될까요?"})
         return set_visibility(state["request_id"], "public" if yes else "private")
-
-    @node("plan")
-    def prepare(state):
-        request = o.store.get(state["request_id"])
-        o.store.update(request.id, context=o.load_context(request))
-        return Command(goto="plan")
 
     @node("step")
     def plan(state):
@@ -120,7 +135,7 @@ def build_graph(o: Orchestrator, checkpointer):
         local = request.visibility != "public" or state.get("use_openclaw")
         agent = o.openclaw if local else o.hermes
         o.ui.say(f"  {'재작업' if state['attempt'] else '작업'}: {agent.name}")
-        prompt = prompts.work_prompt(request.text, now.goal, o.context_for(request, now),
+        prompt = prompts.work_prompt(request.full_text, now.goal, o.context_for(request, now),
                                      state.get("feedback", ""))
         try:
             draft = o.ask(request.id, now.index, agent, "work", prompt, prompts.parse_text)
@@ -149,7 +164,7 @@ def build_graph(o: Orchestrator, checkpointer):
             verdict = Review(False, problem)
         else:
             verdict = o.ask(request.id, now.index, o.openclaw, "review", prompts.review_prompt(
-                request.text, now.goal, clip(o.context_for(request, now), CONTEXT_LIMIT),
+                request.full_text, now.goal, clip(o.context_for(request, now), CONTEXT_LIMIT),
                 clip(draft, REVIEW_RESULT_LIMIT)), prompts.parse_review)
         if len(draft) > REVIEW_RESULT_LIMIT:
             now.data["partial_review"] = True
@@ -168,7 +183,7 @@ def build_graph(o: Orchestrator, checkpointer):
         request, now = current(state)
         o.ui.say(f"  {'재조사' if state['attempt'] else '조사'}: hermes")
         kept = [c for c in now.data.get("claims", ()) if c["verdict"] == CONFIRMED]
-        prompt = prompts.claims_prompt(request.text, now.goal, o.context_for(request, now), state.get("feedback", ""))
+        prompt = prompts.claims_prompt(request.full_text, now.goal, o.context_for(request, now), state.get("feedback", ""))
         try:
             found = o.ask(request.id, now.index, o.hermes, "research", prompt,
                           lambda text: prompts.parse_claims(text, allow_empty=bool(kept)))
@@ -274,5 +289,5 @@ def build_graph(o: Orchestrator, checkpointer):
         o.store.update(rid, status="failed", error=state["failure"])
         return Command(goto=END)
 
-    builder.add_edge(START, "judge")
+    builder.add_edge(START, "prepare")
     return builder.compile(checkpointer=checkpointer)
