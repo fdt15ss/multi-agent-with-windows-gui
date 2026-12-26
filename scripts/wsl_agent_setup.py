@@ -10,6 +10,7 @@ from pathlib import Path
 HOME = Path.home()
 os.environ["PATH"] = f"{HOME}/.local/bin:{HOME}/.npm-global/bin:" + os.environ["PATH"]
 HERMES = HOME / ".hermes"
+MODEL = "qwen4"  # Ollama에 설치된 모델 이름
 PROFILE = HERMES / "profiles" / "magent"
 PROFILE_CONFIG = """\
 model:
@@ -45,11 +46,17 @@ def openclaw(keys):
     if state.exists():
         sys.exit(f"{state}가 이미 있어 멈춥니다.")
     models = json.loads(run("openclaw", "config", "get", "models", "--json"))
+    # 목록에 없는 모델은 읽을 길이를 알 수 없어 긴 첨부가 잘릴 수 있으므로 직접 등록한다.
+    known = models["providers"]["ollama"]["models"]
+    if all(m["id"] != MODEL for m in known):
+        known.insert(0, {"id": MODEL, "name": MODEL, "api": "ollama", "reasoning": True, "input": ["text"],
+                         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                         "contextWindow": 32768, "contextTokens": 32768, "maxTokens": 16384})
     state.mkdir(mode=0o700)
     write_private(state / "openclaw.json", json.dumps({
         "models": models,
         "agents": {"defaults": {
-            "model": {"primary": "ollama/gemma4:12b"},
+            "model": {"primary": f"ollama/{MODEL}"},
             "workspace": str(HOME / ".openclaw" / "workspace-magent"),
             "skipBootstrap": True,
         }},

@@ -14,6 +14,7 @@ uv run python scripts/create_shortcut.py
 - 의뢰를 입력하고 [보내기]나 Ctrl+Enter를 누릅니다. 파일과 폴더는 창에 끌어다 놓거나 버튼으로 고릅니다.
 - 파일이나 폴더를 넣으면 자동으로 비공개가 되어 이 컴퓨터에서만 처리합니다.
 - 파일 정리는 전체 작업 목록을 보여주고 [실행]을 눌러야만 시작합니다. 끝난 뒤에는 [파일 되돌리기]로 원래대로 돌릴 수 있습니다.
+- [에이전트 활동] 탭에서 두 에이전트에게 보낸 지시와 받은 답, Hermes가 검색한 말과 연 페이지를 볼 수 있습니다. 처리하는 동안에도 늘어납니다.
 - [중단]을 누르면 에이전트의 지금 답을 받은 뒤 멈춥니다. 나중에 [이어서 하기]로 계속합니다.
 - 왼쪽 목록에서 의뢰를 고르고 [지우기]나 Delete 키를 누르면 지웁니다. Ctrl이나 Shift를 누르고 고르면 여러 개를 한 번에 지울 수 있습니다. 결과 파일은 휴지통으로 가고, 정리한 파일은 그대로 있지만 더는 되돌릴 수 없습니다. OpenClaw의 자체 기록은 지워지지 않습니다.
 - 터미널에서 한 의뢰도 왼쪽 목록에 함께 나옵니다. 의뢰는 창과 터미널을 합쳐 한 번에 하나씩 처리합니다.
@@ -46,7 +47,7 @@ uv tool install --editable .
 
 - `--file`, `--dir`, `--private`를 쓴 의뢰는 로컬 모델(OpenClaw)로만 처리합니다. 웹 조사는 하지 않습니다.
 - 그 밖의 의뢰는 로컬 모델이 개인정보가 있는지 먼저 판정하고, 확실하지 않으면 물어봅니다. 판정이 틀릴 수 있으므로 민감한 의뢰에는 `--private`를 붙이세요.
-- 모든 의뢰의 내용은 이 컴퓨터의 `%USERPROFILE%\.magent`와 `results`, OpenClaw의 자체 기록에 남습니다.
+- 의뢰와 첨부 내용, 두 에이전트와 주고받은 글은 이 컴퓨터의 `%USERPROFILE%\.magent`와 `results`, OpenClaw의 자체 기록에 남습니다.
 - LangSmith 추적은 환경 변수와 상관없이 꺼집니다.
 
 ## 하지 않는 일
@@ -59,7 +60,7 @@ uv tool install --editable .
 
 ## 설치
 
-Windows, `uv`, WSL의 `multi-agent` 배포판에 설치된 Hermes와 OpenClaw, Ollama의 `gemma4:12b`가 필요합니다.
+Windows, `uv`, WSL의 `multi-agent` 배포판에 설치된 Hermes와 OpenClaw, Ollama의 `qwen4`(37GB, 메모리 64GB 권장)가 필요합니다.
 
 ```powershell
 uv sync
@@ -71,6 +72,17 @@ uv run magent doctor
 - `openclaw`는 평소 서버(18789)와 별개로 도구를 모두 막은 서버를 19789 포트에 등록합니다.
 - `hermes`는 평소 Hermes 설정을 백업한 뒤 API(8642)를 켜고 게이트웨이를 재시작합니다. `magent` 프로필에는 웹 도구만 있습니다.
 - API 키는 `%USERPROFILE%\.magent\config.json`에 있습니다. 공유하지 마세요.
+
+### 로컬 모델 바꾸기
+
+평소 OpenClaw와 `magent`용 OpenClaw는 설정이 따로입니다. WSL에서 `--profile magent`를 붙여 바꾸고 서버를 재시작합니다.
+
+```bash
+openclaw --profile magent models set ollama/qwen4
+systemctl --user restart openclaw-gateway-magent.service
+```
+
+`~/.openclaw-magent/openclaw.json`의 모델 목록에 없는 모델이라면 `contextTokens`를 32768로 적어 함께 등록하세요. 등록하지 않으면 긴 첨부가 잘릴 수 있습니다.
 
 ### 되돌리기
 
