@@ -3,6 +3,7 @@ import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 from magent.cli import main as cli_main
 from magent.gui import ApprovalDialog, QuestionDialog, Window
 from magent.health import Check
-from magent.session import _lock
+from magent import session
 from magent.store import ActionRow, Options, Store
 from tests.fakes import FakeAgent, FakeUI
 from tests.test_actions import act, snapshot
@@ -214,7 +215,7 @@ class GuiTest(unittest.TestCase):
         self.assertFalse(self.window.undo_button.isHidden())
 
     def test_busy_elsewhere_is_explained(self):
-        with _lock(self.data):
+        with session._lock(self.data):
             self.send("의뢰")
         self.assertIn("다른 magent", self.window.notice.text())
         self.assertEqual(self.window.input.toPlainText(), "의뢰")
@@ -366,19 +367,61 @@ class GuiTest(unittest.TestCase):
         self.assertIn("되돌릴 수 없", self.asked[-1])
         self.assertTrue((self.root / "b.pdf").exists())
 
-    def test_delete_is_refused_while_another_magent_works(self):
-        self.finish_requests("하나")
-        with _lock(self.data):
-            self.window.delete_selected()
-        self.assertEqual(len(self.requests()), 1)
-        self.assertIn("다른 magent", self.window.notice.text())
+    def start_and_hold(self, text="처리 중"):
+        """의뢰를 하나 더 보내고 에이전트의 답을 기다리는 상태로 멈춰 둔다."""
+        gate, real = threading.Event(), self.openclaw.run
+        self.addCleanup(gate.set)
+        self.openclaw.run = lambda *a: gate.wait(10) and real(*a)
+        self.openclaw.replies = [plan("text"), "새 답", PASS]
+        self.window._wants_private = True
+        self.window._show_attachments()
+        self.window.input.setPlainText(text)
+        self.window.send()
+        self.wait(lambda: self.window.worker.request_id)
+        return gate
 
-    def test_delete_is_refused_while_working(self):
-        self.finish_requests("하나")
-        self.window.worker.busy = True
+    def test_finished_request_can_be_deleted_while_another_works(self):
+        self.finish_requests("하나", "둘")
+        gate = self.start_and_hold()
+        self.window.history.setCurrentRow(1)
+        self.assertFalse(self.window.delete_button.isHidden())
         self.window.delete_selected()
-        self.window.worker.busy = False
-        self.assertEqual(len(self.requests()), 1)
+        self.assertEqual([r.text for r in self.requests()], ["처리 중", "하나"])
+        gate.set()
+        self.wait()
+        self.assertEqual([(r.text, r.status) for r in self.requests()], [("처리 중", "done"), ("하나", "done")])
+
+    def test_working_request_is_left_out_of_deletion(self):
+        self.finish_requests("하나", "둘")
+        gate = self.start_and_hold()
+        self.assertTrue(self.window.delete_button.isHidden())
+        asked = len(self.asked)
+        self.window.delete_selected()
+        self.assertEqual((len(self.requests()), len(self.asked)), (3, asked))
+        self.assertIn("중단", self.window.notice.text())
+        self.window.history.selectAll()
+        self.window.delete_selected()
+        self.assertIn("2개", self.asked[-1])
+        self.assertEqual([r.text for r in self.requests()], ["처리 중"])
+        self.assertIn("중단", self.window.notice.text())
+        gate.set()
+        self.wait()
+        self.assertEqual(self.requests()[0].status, "done")
+
+    def test_selection_survives_progress_updates(self):
+        self.finish_requests("하나", "둘", "셋")
+        self.window.history.item(2).setSelected(True)
+        self.window._on_said("진행")
+        self.assertEqual([self.window.history.item(i).isSelected() for i in range(3)], [True, False, True])
+
+    def test_request_used_by_another_magent_is_kept(self):
+        self.finish_requests("하나", "둘")
+        rid = self.requests()[1].id
+        with session.request_lock(self.data, rid):
+            self.window.history.selectAll()
+            self.window.delete_selected()
+        self.assertEqual([r.id for r in self.requests()], [rid])
+        self.assertIn("중단", self.window.notice.text())
 
     def test_activity_shows_each_call(self):
         self.open(hermes=["답변"], openclaw=[PUBLIC, plan("text"), PASS])
@@ -398,7 +441,6 @@ class GuiTest(unittest.TestCase):
         self.assertIn("Hermes 1번", self.window.call_totals.text())
 
     def test_activity_updates_while_waiting_for_an_answer(self):
-        import threading
         self.open(hermes=["답변"], openclaw=[PUBLIC, plan("text"), PASS])
         gate, real = threading.Event(), self.hermes.run
 

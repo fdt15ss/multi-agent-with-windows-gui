@@ -20,7 +20,7 @@ from .config import DATA_DIR, ConfigError, load_config
 from .health import ensure_ready
 from .inputs import InputError
 from .report import render_body, write_result
-from .session import RESULTS_DIR, Busy, delete_requests, make_request
+from .session import RESULTS_DIR, delete_requests, make_request
 from .store import Store
 from .text import printable
 from .worker import Worker
@@ -370,6 +370,7 @@ class Window(QWidget):
         return STATUS[request.status]
 
     def refresh(self) -> None:
+        selected = {i.data(Qt.ItemDataRole.UserRole) for i in self.history.selectedItems()}
         self.history.blockSignals(True)
         self.history.clear()
         for request in self.store.list():
@@ -382,6 +383,10 @@ class Window(QWidget):
             self.history.addItem(item)
             if request.id == self.shown:
                 self.history.setCurrentItem(item)
+        if self.shown in selected:  # 처리 중에 목록을 새로 그려도 여러 개 고른 것을 지킨다
+            for row in range(self.history.count()):
+                item = self.history.item(row)
+                item.setSelected(item.data(Qt.ItemDataRole.UserRole) in selected)
         self.history.blockSignals(False)
 
     def new_request(self) -> None:
@@ -413,7 +418,7 @@ class Window(QWidget):
         # 진행 중에는 되돌리지 않는다. 승인만 하고 시작하지 않은 작업도 되돌릴 것이 없다.
         self.undo_button.setVisible(idle and (status == "applying" or any(
             a.status in ("done", "applying") for a in rows)))
-        self.delete_button.setVisible(idle)
+        self.delete_button.setVisible(not working)
         self.open_button.setVisible(not working and status in ("done", "failed", "cancelled"))
         body = "" if status in ("running", "applying") else render_body(request, steps)
         if status == "applying" and not working:
@@ -433,8 +438,12 @@ class Window(QWidget):
         rids = [i.data(Qt.ItemDataRole.UserRole) for i in self.history.selectedItems()]
         if not rids:
             return
-        if self.worker.busy:
-            return self.notice.setText("진행 중인 의뢰가 끝난 뒤에 지울 수 있습니다.")
+        busy_note = "처리 중인 의뢰는 지우지 않았습니다. 지우려면 먼저 중단하세요."
+        working = self.worker.request_id if self.worker.busy else None
+        kept = [rid for rid in rids if rid == working]
+        rids = [rid for rid in rids if rid != working]
+        if not rids:
+            return self.notice.setText(busy_note)
         name = f"의뢰 {len(rids)}개를" if len(rids) > 1 else f"‘{_short(self.store.get(rids[0]).text, 60)}’ 의뢰를"
         message = f"{name} 지울까요?\n기록은 완전히 지워지고, 결과 파일은 휴지통으로 갑니다."
         if any(a.status in ("done", "applying") for rid in rids for a in self.store.actions(rid)):
@@ -443,8 +452,10 @@ class Window(QWidget):
             return
         self.notice.clear()
         try:
-            delete_requests(self.store, rids, self.data_dir, self.results_dir, self.discard)
-        except (Busy, InputError) as e:
+            kept += delete_requests(self.store, rids, self.data_dir, self.results_dir, self.discard)
+            if kept:
+                self.notice.setText(busy_note)
+        except InputError as e:
             self.notice.setText(str(e))
         left = {r.id for r in self.store.list()}
         if self.shown not in left:

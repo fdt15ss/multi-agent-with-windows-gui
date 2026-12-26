@@ -106,6 +106,7 @@ class Worker(QObject):
                            need_agents=kind != "undo", before_call=self._check_stop) as session):
             if kind == "undo":
                 rid = value
+                session.claim(rid)
                 self._begin(rid)
                 problems = session.orchestrator.undo(rid)
                 note = "되돌리지 못한 항목이 있습니다: " + " / ".join(problems) if problems else ""
@@ -114,6 +115,7 @@ class Worker(QObject):
                     return problem
                 self._check_stop()
                 rid = value if kind == "resume" else session.orchestrator.submit(*value)
+                session.claim(rid)
                 self._begin(rid)
                 session.orchestrator.execute(rid)
                 note = ""

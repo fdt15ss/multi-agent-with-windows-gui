@@ -181,6 +181,8 @@ def main(argv: list[str], *, data_dir: Path | None = None, results_dir: Path | N
                     ui.say(f"{'정상' if c.ok else '문제'}  {c.name}: {c.detail}")
                 return 0 if all(c.ok for c in checks) else 1
             with open_session(store, ui, data_dir, ready, hermes, openclaw, need_agents=command != "undo") as session:
+                if command != "run":
+                    session.claim(value)
                 if command == "undo":
                     return _undo(session.orchestrator, store, ui, value, results_dir)
                 if command == "resume" and _resume_problem(store, ui, value):
@@ -188,7 +190,10 @@ def main(argv: list[str], *, data_dir: Path | None = None, results_dir: Path | N
                 if problem := session.problem():
                     ui.say(problem)
                     return 1
-                rid = value if command == "resume" else session.orchestrator.submit(*value)
+                rid = value
+                if command == "run":
+                    rid = session.orchestrator.submit(*value)
+                    session.claim(rid)
                 return _execute(session.orchestrator, store, ui, rid, results_dir)
         except (Busy, InputError, ConfigError) as e:
             ui.say(str(e))

@@ -2,6 +2,8 @@
 import contextlib
 import msvcrt
 import sqlite3
+import time
+import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,25 +44,32 @@ def make_request(text: str, files: Iterable[str], folder: str | None, private: b
 
 
 @contextlib.contextmanager
-def _lock(data_dir: Path):
+def _lock(data_dir: Path, at: int = 0, busy: str = "다른 magent가 의뢰를 처리하고 있습니다. 끝난 뒤 다시 시도하세요."):
+    """잠금 파일의 at번째 바이트를 잡는다. 프로그램이 갑자기 꺼져도 Windows가 풀어 준다."""
     data_dir.mkdir(parents=True, exist_ok=True)
     with (data_dir / "magent.lock").open("a+b") as f:
-        f.seek(0)
+        f.seek(at)
         try:
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
-            raise Busy("다른 magent가 의뢰를 처리하고 있습니다. 끝난 뒤 다시 시도하세요.") from None
+            raise Busy(busy) from None
         try:
             yield
         finally:
-            f.seek(0)
+            f.seek(at)
             msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def request_lock(data_dir: Path, rid: str):
+    """의뢰 하나를 잡는다. 처리하는 동안 지우거나, 지우는 동안 처리하지 못하게 한다."""
+    return _lock(data_dir, 1 + zlib.crc32(rid.encode()) % 2**30, "이 의뢰는 지금 처리하거나 지우는 중입니다.")
 
 
 @dataclass
 class Session:
     orchestrator: Orchestrator
     problem: Callable[[], str]  # 의뢰를 시작할 수 없는 이유. 없으면 빈 문자열
+    claim: Callable[[str], None]  # 의뢰를 건드리기 전에 부른다. 세션이 닫힐 때까지 그 의뢰를 지울 수 없다
 
 
 @contextlib.contextmanager
@@ -79,24 +88,42 @@ def open_session(store: Store, ui: UI, data_dir: Path, ready, hermes=None, openc
         def problem(need_hermes: bool = False) -> str:
             return " ".join(f"{c.name}: {c.detail}" for c in ready(config, client, need_hermes) if not c.ok)
 
+        def claim(rid: str) -> None:
+            for last in (False, False, True):  # 지우기는 금방 끝나므로 잠깐 기다려 본다
+                try:
+                    held.enter_context(request_lock(data_dir, rid))
+                    break
+                except Busy:
+                    if last:
+                        raise
+                    time.sleep(0.3)
+            if not any(r.id == rid for r in store.list()):
+                raise InputError(f"의뢰를 찾을 수 없습니다: {rid}")
+
         yield Session(Orchestrator(store, hermes, openclaw, ui, SqliteSaver(db),
                                    check_hermes=lambda: problem(True), trash_dir=data_dir / "trash",
-                                   before_call=before_call), problem)
+                                   before_call=before_call), problem, claim)
 
 
 def delete_requests(store: Store, rids: Iterable[str], data_dir: Path, results_dir: Path,
-                    discard: Callable[[Path], bool]) -> None:
-    """의뢰의 기록을 모두 지운다. 결과 파일과 되돌릴 때 보관한 파일은 discard로 휴지통에 보낸다.
+                    discard: Callable[[Path], bool]) -> list[str]:
+    """의뢰의 기록을 모두 지우고, 처리 중이라 남겨 둔 의뢰의 번호를 반환한다. 결과 파일과 되돌릴 때 보관한 파일은 discard로 휴지통에 보낸다.
 
     번호는 다시 쓰일 수 있다. 새 의뢰가 옛 진행 위치를 이어받지 않도록 의뢰 기록을 맨 마지막에 지운다.
     """
-    with (_lock(data_dir),
-          contextlib.closing(sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)) as db):
+    kept = []
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(data_dir / "checkpoints.db", check_same_thread=False)) as db:
         saver = SqliteSaver(db)
         for rid in rids:
-            for folder in (results_dir / rid, data_dir / "trash" / rid):
-                if folder.exists() and not discard(folder):
-                    raise InputError(f"휴지통으로 보내지 못해 의뢰를 지우지 않았습니다. 열려 있는 파일이 있으면 닫고 "
-                                     f"다시 시도하세요: {folder}")
-            saver.delete_thread(rid)
-            store.delete(rid)
+            try:
+                with request_lock(data_dir, rid):
+                    for folder in (results_dir / rid, data_dir / "trash" / rid):
+                        if folder.exists() and not discard(folder):
+                            raise InputError(f"휴지통으로 보내지 못해 의뢰를 지우지 않았습니다. 열려 있는 파일이 있으면 "
+                                             f"닫고 다시 시도하세요: {folder}")
+                    saver.delete_thread(rid)
+                    store.delete(rid)
+            except Busy:
+                kept.append(rid)
+    return kept
