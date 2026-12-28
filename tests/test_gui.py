@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 from magent.cli import main as cli_main
 from magent.gui import ApprovalDialog, QuestionDialog, Window
 from magent.health import Check
+from magent.orchestrator import Orchestrator, Paused
 from magent import session
 from magent.store import ActionRow, Options, Store
 from tests.fakes import FakeAgent, FakeUI
@@ -191,6 +192,15 @@ class GuiTest(unittest.TestCase):
         self.window.resume()
         self.wait()
         self.assertEqual(self.requests()[0].status, "done")
+
+    def test_outage_offers_resume(self):
+        self.open()
+        self.window.input.setPlainText("의뢰")
+        with mock.patch.object(Orchestrator, "execute", side_effect=Paused("응답 없음.")):
+            self.window.send()
+            self.wait()
+        self.assertIn("응답 없음", self.window.notice.text())
+        self.assertFalse(self.window.resume_button.isHidden())
 
     def test_stop_while_question_waits_is_not_an_answer(self):
         (self.root / "a.pdf").write_text("a", encoding="utf-8")

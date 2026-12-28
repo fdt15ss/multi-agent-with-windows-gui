@@ -9,6 +9,7 @@ from unittest import mock
 
 from magent.cli import ConsoleUI, main
 from magent.health import Check
+from magent.orchestrator import Orchestrator, Paused
 from magent.store import ActionRow, Options, Store
 from tests.fakes import FakeAgent, FakeUI
 from tests.test_orchestrator import PASS, PUBLIC, fail, plan
@@ -105,6 +106,42 @@ class CliTest(unittest.TestCase):
         rid = self.output().split()[0]
         self.assertEqual(self.run_main("resume", rid, hermes=["답"], openclaw=[PASS]), 0)
 
+    def interrupt_question(self, *argv, openclaw):
+        """터미널 질문에서 Ctrl+C를 누르고, 남은 의뢰를 반환한다."""
+        ui, self.openclaw = ConsoleUI(), FakeAgent("openclaw", openclaw)
+        with mock.patch("builtins.input", side_effect=KeyboardInterrupt), mock.patch("builtins.print"):
+            code = main(list(argv), data_dir=self.data, results_dir=self.dir / "results", ui=ui,
+                        hermes=FakeAgent("hermes"), openclaw=self.openclaw, ready=lambda *a: self.checks(*a))
+        self.assertEqual((code, self.openclaw.replies), (130, []))
+        store = Store(self.data / "magent.db")
+        request, = store.list()
+        store.close()
+        self.assertEqual(request.status, "running")
+        return request
+
+    def test_interrupt_at_visibility_question_stops(self):
+        request = self.interrupt_question("a", openclaw=['{"visibility":"unsure"}'])
+        self.assertIsNone(request.visibility)
+        self.assertEqual(self.run_main("resume", request.id, answers=[True], hermes=["답"],
+                                       openclaw=[plan("text"), PASS]), 0)
+
+    def test_interrupt_at_approval_can_be_resumed(self):
+        folder = self.dir / "f"
+        folder.mkdir()
+        (folder / "a.txt").write_text("a", encoding="utf-8")
+        actions = '{"actions":[{"op":"move","src":"a.txt","dst":"b.txt"}]}'
+        request = self.interrupt_question("정리", "--dir", str(folder),
+                                          openclaw=[plan("files", kind="files"), actions, PASS])
+        self.assertTrue((folder / "a.txt").exists())
+        self.assertEqual(self.run_main("resume", request.id, answers=[True]), 0)
+        self.assertTrue((folder / "b.txt").exists())
+
+    def test_outage_suggests_resume(self):
+        with mock.patch.object(Orchestrator, "execute", side_effect=Paused("응답 없음.")):
+            self.assertEqual(self.run_main("a"), 1)
+        self.assertIn("응답 없음", self.output())
+        self.assertIn("magent resume", self.output())
+
     def test_resume_only_running(self):
         self.assertEqual(self.run_main("resume", self.seed("done")), 1)
         rid = self.seed("applying", [ActionRow(0, "move", "a", "b", status="done")])
@@ -146,7 +183,7 @@ class CliTest(unittest.TestCase):
             msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
     def test_console_confirm_defaults_to_no(self):
-        for typed in ("", "n", "yes please", EOFError(), KeyboardInterrupt()):
+        for typed in ("", "n", "yes please", EOFError()):
             with self.subTest(typed), mock.patch("builtins.input", side_effect=[typed]), mock.patch("builtins.print"):
                 self.assertFalse(ConsoleUI().confirm("?"))
         for typed in ("y", "Y", " yes "):

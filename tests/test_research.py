@@ -90,3 +90,23 @@ class ResearchTest(FlowCase):
             with self.subTest(text):
                 self.assertEqual(citation_problem(text, known), "")
         self.assertTrue(citation_problem("https://a.com/xy", known))
+
+    def test_citation_distinguishes_korean_and_parenthesized_pages(self):
+        wiki = "https://ko.wikipedia.org/wiki/"
+        encoded = wiki + "%ED%95%9C%EA%B5%AD"  # 한국
+        for text, known in ((f"({wiki}한국)", wiki + "한국"), (f"{wiki}한국.", encoded), (f"[글]({encoded})", wiki + "한국"),
+                            (f"({wiki}수은_(원소))에서", wiki + "수은_(원소)"), ("https://a.com에서", "https://a.com/"),
+                            ("**https://a.com/x**에서", "https://a.com/x"), ("https://a.com/x(공식 문서)", "https://a.com/x")):
+            with self.subTest(text):
+                self.assertEqual(citation_problem(text, {known}), "")
+        for text, known in ((wiki + "없는문서", wiki + "한국"), (wiki + "한국사", wiki + "한국"), (wiki + "한국", wiki),
+                            (wiki + "수은_(행성)", wiki + "수은_(원소)"), (wiki + "Mercury_(element)", wiki + "Mercury"),
+                            ("https://a.com/x.html", "https://a.com/x"),
+                            ("https://a.com/?q=%B0%A1", "https://a.com/?q=%C7%D1")):  # EUC-KR
+            with self.subTest(text):
+                self.assertIn(text.rstrip(")"), citation_problem(text, {known}))
+
+    def test_longer_confirmed_url_is_not_mistaken_for_shorter_one(self):
+        known = {"https://a.com", "https://a.com/x"}
+        self.assertEqual(citation_problem("https://a.com/x https://a.com", known), "")
+        self.assertIn("https://a.com/y", citation_problem("https://a.com/x https://a.com/y", known))

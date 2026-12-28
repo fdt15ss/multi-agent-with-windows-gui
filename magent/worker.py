@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal
 
 from .config import ConfigError
 from .inputs import InputError
+from .orchestrator import Paused
 from .report import write_result
 from .session import Busy, open_session
 from .store import Store
@@ -91,6 +92,8 @@ class Worker(QObject):
             problem = self._work(kind, value)
         except KeyboardInterrupt:
             problem = "중단했습니다. [이어서 하기]를 누르면 멈춘 곳부터 계속합니다."
+        except Paused as e:
+            problem = f"{e} [이어서 하기]를 누르면 멈춘 곳부터 계속합니다."
         except (Busy, InputError, ConfigError) as e:
             problem = str(e)
         except Exception as e:

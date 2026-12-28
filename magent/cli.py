@@ -11,6 +11,7 @@ from .config import DATA_DIR, ConfigError, load_config
 from .graph import describe
 from .health import doctor, ensure_ready
 from .inputs import InputError
+from .orchestrator import Paused
 from .prompts import clip
 from .report import write_result
 from .session import RESULTS_DIR, Busy, make_request, open_session
@@ -37,7 +38,7 @@ class ConsoleUI:
             self.say(line)
         try:
             return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:  # 입력할 사람이 없다. Ctrl+C는 거절이 아니라 중단이므로 잡지 않는다
             print()
             return False
 
@@ -143,6 +144,9 @@ def _execute(orchestrator, store, ui, rid, results_dir) -> int:
         else:
             ui.say(f"\n중단했습니다. 이어서 하려면 `magent resume {rid}`를 실행하세요.")
         return 130
+    except Paused as e:
+        ui.say(f"{e}\n멈췄습니다. 이어서 하려면 `magent resume {rid}`를 실행하세요.")
+        return 1
     request, steps = store.get(rid), store.steps(rid)
     done = [s for s in steps if s.status == "done"]
     if status == "done" and done:

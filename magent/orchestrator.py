@@ -40,6 +40,10 @@ class StepFailed(Exception):
     pass
 
 
+class Paused(Exception):
+    """로컬 모델이 응답하지 않아 멈췄다. 의뢰는 진행 중으로 남아 이어서 할 수 있다."""
+
+
 class Orchestrator:
     def __init__(self, store: Store, hermes, openclaw, ui: UI, checkpointer=None,
                  check_hermes: Callable[[], str | None] = lambda: None, fetch=fetch_text,
@@ -63,7 +67,7 @@ class Orchestrator:
         return self.store.create(text, options)
 
     def execute(self, request_id: str) -> str:
-        """새 의뢰를 시작하거나 중단된 의뢰를 이어서 실행하고 최종 상태를 반환한다."""
+        """새 의뢰를 시작하거나 중단된 의뢰를 이어서 실행하고 최종 상태를 반환한다. OpenClaw가 응답하지 않으면 Paused."""
         status = self.store.get(request_id).status
         if status != "running":
             return status  # 끝났거나, 파일 작업이 중간에 끊겨 자동으로 이어가면 안 되는 의뢰
@@ -104,7 +108,7 @@ class Orchestrator:
     # 에이전트 호출 ----------------------------------------------------------
 
     def ask(self, request_id: str, step_index: int | None, agent, purpose: str, prompt: str, parser):
-        """형식이 틀리면 한 번 다시 요청한다. 통신이 끝내 실패하면 AgentUnavailable."""
+        """형식이 틀리면 한 번 다시 요청한다. 통신이 끝내 실패하면 AgentUnavailable이나 Paused."""
         error = ""
         for _ in range(2):
             note = error and f"\n\n이전 답의 형식이 틀렸다({error}). 지정한 형식을 정확히 지킨다."
@@ -124,13 +128,16 @@ class Orchestrator:
                 raise AgentUnavailable(f"Hermes를 안전하게 쓸 수 없습니다. {problem}")
             self._hermes_checked = True
         result, seq = self._run(request_id, step_index, agent, purpose, prompt)
-        if not result.ok and result.retryable and is_hermes:
+        if not result.ok and result.retryable:
             self.ui.say(f"  {result.error}. 10초 뒤 다시 시도합니다.")
             self.sleep(10)
             result, seq = self._run(request_id, step_index, agent, purpose, prompt)
         if not result.ok:
-            hint = "" if is_hermes else " Ollama와 OpenClaw가 실행 중인지 `magent doctor`로 확인하세요."
-            raise AgentUnavailable(result.error + "." * (not result.error.endswith(".")) + hint)
+            error = result.error + "." * (not result.error.endswith("."))
+            if is_hermes:
+                raise AgentUnavailable(error)
+            error += " Ollama와 OpenClaw가 실행 중인지 `magent doctor`로 확인하세요."
+            raise Paused(error) if result.retryable else AgentUnavailable(error)
         return result, seq
 
     def _run(self, request_id, step_index, agent, purpose, prompt):

@@ -9,13 +9,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langsmith.utils import tracing_is_enabled
 
 from magent.agents import AgentResult
-from magent.orchestrator import Orchestrator
+from magent.orchestrator import Orchestrator, Paused
 from magent.store import Options, Store
 from tests.fakes import FakeAgent, FakeUI
 
 PUBLIC = '{"visibility":"public"}'
 PASS = '{"verdict":"pass","reason":""}'
 DOWN = AgentResult(False, "", "연결 실패", 0.1, retryable=True)
+REFUSED = AgentResult(False, "", "키 거부", 0.1)
 
 
 def fail(reason="출처 없음"):
@@ -72,13 +73,16 @@ class OrchestratorTest(FlowCase):
     def test_private_never_calls_hermes_on_any_failure(self):
         cases = {
             "정상": ["결과", PASS],
-            "작업 실패": [DOWN],
+            "작업 실패": [REFUSED],
             "검수 불합격": ["결과", fail(), "결과", fail()],
         }
         for name, replies in cases.items():
             with self.subTest(name):
                 self.run_flow(options=Options(private=True), openclaw=[plan("text"), *replies])
                 self.assertEqual(self.hermes.prompts, [])
+        with self.subTest("응답 없음"), self.assertRaises(Paused):
+            self.run_flow(options=Options(private=True), openclaw=[plan("text"), DOWN, DOWN])
+        self.assertEqual(self.hermes.prompts, [])
         with self.subTest("계획 형식 오류"):
             self.run_flow(options=Options(private=True), openclaw=["x", "x", "결과", PASS])
             self.assertEqual(self.hermes.prompts, [])
@@ -148,8 +152,8 @@ class OrchestratorTest(FlowCase):
         self.assertIn("연결 실패", self.error())
 
     def test_permanent_error_is_not_retried(self):
-        self.run_flow(hermes=[AgentResult(False, "", "키 거부", 0.1)], answers=[False],
-                      openclaw=[PUBLIC, plan("text")])
+        self.run_flow(hermes=[REFUSED], answers=[False], openclaw=[PUBLIC, plan("text")])
+        self.assertEqual(self.run_flow(openclaw=[REFUSED]), "failed")
         self.assertEqual(self.slept, [])
 
     def test_failed_hermes_check_prevents_the_call(self):
@@ -159,9 +163,23 @@ class OrchestratorTest(FlowCase):
         self.assertIn("terminal", self.error())
 
     def test_openclaw_unavailable_never_falls_back_to_hermes(self):
-        status = self.run_flow(openclaw=[DOWN])
-        self.assertEqual((status, self.hermes.prompts), ("failed", []))
-        self.assertIn("Ollama", self.error())
+        with self.assertRaisesRegex(Paused, "Ollama"):
+            self.run_flow(openclaw=[DOWN, DOWN])
+        self.assertEqual((self.store.list()[0].status, self.hermes.prompts), ("running", []))
+
+    def test_openclaw_is_retried_once(self):
+        status = self.run_flow(hermes=["초안"], openclaw=[PUBLIC, plan("text"), DOWN, PASS])
+        self.assertEqual((status, self.slept), ("done", [10]))
+
+    def test_openclaw_outage_keeps_finished_work_for_resume(self):
+        self.make(hermes=["첫 결과", "둘째 결과"], openclaw=[PUBLIC, plan("text", "text"), PASS, DOWN, DOWN])
+        self.rid = self.orch.submit("의뢰", Options())
+        with self.assertRaises(Paused):
+            self.orch.execute(self.rid)
+        self.assertEqual([s.status for s in self.store.steps(self.rid)], ["done", "pending"])
+        self.make(openclaw=[PASS])  # 검수만 다시 한다
+        self.assertEqual(self.orch.execute(self.rid), "done")
+        self.assertEqual([s.result for s in self.store.steps(self.rid)], ["첫 결과", "둘째 결과"])
 
     def test_resume_skips_finished_steps(self):
         self.make(hermes=["첫 결과", KeyboardInterrupt()], openclaw=[PUBLIC, plan("text", "text"), PASS])

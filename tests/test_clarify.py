@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 from magent.cli import ConsoleUI
+from magent.orchestrator import Paused
 from magent.prompts import FormatError, parse_questions
 from magent.report import render_result
 from magent.store import Options
@@ -63,8 +64,9 @@ class ClarifyTest(FlowCase):
     def test_unreadable_judgement_does_not_block(self):
         self.assertEqual(self.go(["엉망", "엉망"], hermes=["답"], openclaw=[PUBLIC, plan("text"), PASS]), "done")
 
-    def test_openclaw_outage_fails(self):
-        self.assertEqual(self.go([DOWN]), "failed")
+    def test_openclaw_outage_pauses(self):
+        with self.assertRaises(Paused):
+            self.go([DOWN, DOWN])
 
     def test_interrupted_question_is_asked_again_without_new_judgement(self):
         with self.assertRaises(KeyboardInterrupt):
