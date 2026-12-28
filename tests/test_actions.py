@@ -135,6 +135,41 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(self.undo(), [])
         self.assertEqual(snapshot(self.root), before)
 
+    def test_failed_copy_or_write_leaves_no_partial_file(self):
+        def disk_full(source, out):
+            out.write(source.read(2))
+            raise OSError(28, "공간 부족")
+        before = snapshot(self.root)
+        for raw in (act("copy", "a.pdf", "new"), act("write", dst="new", content="내용")):
+            with self.subTest(raw["op"]):
+                self.rows = validate(self.root, [raw])
+                with mock.patch.object(actions.shutil, "copyfileobj", disk_full), self.assertRaises(OSError):
+                    apply(self.root, self.rows, self.record)
+                self.assertEqual(snapshot(self.root), before)
+                self.assertEqual(self.undo(), [])
+
+    def test_file_made_by_someone_else_is_not_removed(self):
+        self.rows = validate(self.root, [act("write", dst="new", content="내용")])
+
+        def record(seq, **fields):  # 검사한 뒤 쓰기 직전에 다른 프로그램이 같은 이름을 만든다
+            (self.root / "new").write_text("남의 파일", encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            apply(self.root, self.rows, record)
+        self.assertEqual(len(self.undo()), 1)
+        self.assertEqual((self.root / "new").read_text(encoding="utf-8"), "남의 파일")
+
+    def test_undo_moves_partial_file_left_by_a_crash(self):
+        for raw in (act("copy", "a.pdf", "new"), act("write", dst="new", content="a.pdf 목록")):
+            with self.subTest(raw["op"]):
+                self.apply(raw)
+                (self.root / "new").write_bytes(b"a.p")
+                self.assertEqual(len(self.undo()), 1)  # 끝난 작업이면 사용자가 고친 파일이다
+                self.rows[0].status = "applying"
+                self.assertEqual(self.undo(), [])
+                self.assertFalse((self.root / "new").exists())
+                self.assertEqual((self.trash / "000-new").read_bytes(), b"a.p")
+                (self.trash / "000-new").unlink()
+
     def test_undo_keeps_changed_file(self):
         self.apply(act("move", "a.pdf", "x.pdf"))
         (self.root / "x.pdf").write_text("수정함", encoding="utf-8")

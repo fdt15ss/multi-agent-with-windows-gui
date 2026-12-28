@@ -102,6 +102,41 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(self.window.input.toPlainText(), "의뢰")
         self.assertEqual(self.requests(), [])
 
+    def test_input_written_while_checking_servers_is_kept(self):
+        self.open(hermes=["답"], openclaw=[plan("text"), "답", PASS])
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.window.worker.ready = lambda *a: gate.wait(10) and self.checks
+        old, new = self.dir / "old.md", self.dir / "new.md"
+        for path in (old, new):
+            path.write_text("메모", encoding="utf-8")
+        self.window.add_paths([str(old), str(self.root)])
+        self.window.input.setPlainText("첫 의뢰")
+        self.window.send()
+        self.window.input.setPlainText("다음 의뢰")
+        self.window.private.click()
+        self.window.add_paths([str(new)])
+        gate.set()
+        self.wait()
+        self.assertEqual([r.text for r in self.requests()], ["첫 의뢰"])
+        self.assertEqual(self.window.input.toPlainText(), "다음 의뢰")
+        self.assertEqual((self.window.files, self.window.folder), ([str(new)], None))
+
+    def test_private_choice_for_next_request_is_kept(self):
+        for typed in ("의뢰", "다음 의뢰"):
+            with self.subTest(typed):
+                self.open(hermes=["답"], openclaw=[PUBLIC, plan("text"), PASS])
+                gate = threading.Event()
+                self.addCleanup(gate.set)
+                self.window.worker.ready = lambda *a: gate.wait(10) and self.checks
+                self.window.input.setPlainText("의뢰")
+                self.window.send()
+                self.window.input.setPlainText(typed)
+                self.window.private.click()
+                gate.set()
+                self.wait()
+                self.assertTrue(self.window.private.isChecked())
+
     def test_attachments_force_private(self):
         self.open()
         memo = self.dir / "m.md"

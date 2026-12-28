@@ -171,6 +171,21 @@ class OrchestratorTest(FlowCase):
         status = self.run_flow(hermes=["초안"], openclaw=[PUBLIC, plan("text"), DOWN, PASS])
         self.assertEqual((status, self.slept), ("done", [10]))
 
+    def test_permanent_error_after_retry_fails(self):
+        self.assertEqual(self.run_flow(openclaw=[DOWN, REFUSED]), "failed")
+        self.assertEqual(self.slept, [10])
+        self.assertIn("키 거부", self.error())
+
+    def test_resume_remembers_the_accepted_fallback(self):
+        self.make(hermes=[DOWN, DOWN], answers=[True], openclaw=[PUBLIC, plan("text"), DOWN, DOWN])
+        self.rid = self.orch.submit("의뢰", Options())
+        with self.assertRaises(Paused):
+            self.orch.execute(self.rid)
+        self.make(openclaw=["대신", PASS])
+        self.assertEqual(self.orch.execute(self.rid), "done")
+        self.assertEqual((self.hermes.prompts, self.ui.questions), ([], []))
+        self.assertEqual(self.store.steps(self.rid)[0].worker, "openclaw")
+
     def test_openclaw_outage_keeps_finished_work_for_resume(self):
         self.make(hermes=["첫 결과", "둘째 결과"], openclaw=[PUBLIC, plan("text", "text"), PASS, DOWN, DOWN])
         self.rid = self.orch.submit("의뢰", Options())

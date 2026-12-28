@@ -96,13 +96,19 @@ class ResearchTest(FlowCase):
         encoded = wiki + "%ED%95%9C%EA%B5%AD"  # 한국
         for text, known in ((f"({wiki}한국)", wiki + "한국"), (f"{wiki}한국.", encoded), (f"[글]({encoded})", wiki + "한국"),
                             (f"({wiki}수은_(원소))에서", wiki + "수은_(원소)"), ("https://a.com에서", "https://a.com/"),
-                            ("**https://a.com/x**에서", "https://a.com/x"), ("https://a.com/x(공식 문서)", "https://a.com/x")):
+                            ("**https://a.com/x**에서", "https://a.com/x"), ("https://a.com/x(공식 문서)", "https://a.com/x"),
+                            ("**https://a.com/**에서", "https://a.com/"), (f"**{wiki}한국**에서", wiki + "한국"),
+                            (f"({encoded.lower()})", wiki.lower() + "한국"), ("'https://a.com/x'에서", "https://a.com/x")):
             with self.subTest(text):
                 self.assertEqual(citation_problem(text, {known}), "")
         for text, known in ((wiki + "없는문서", wiki + "한국"), (wiki + "한국사", wiki + "한국"), (wiki + "한국", wiki),
                             (wiki + "수은_(행성)", wiki + "수은_(원소)"), (wiki + "Mercury_(element)", wiki + "Mercury"),
                             ("https://a.com/x.html", "https://a.com/x"),
-                            ("https://a.com/?q=%B0%A1", "https://a.com/?q=%C7%D1")):  # EUC-KR
+                            ("https://a.com/?q=%B0%A1", "https://a.com/?q=%C7%D1"),  # EUC-KR
+                            (wiki + "C%EC%96%B8%EC%96%B4", wiki + "C"), (encoded + "%EC%82%AC", wiki + "한국"),
+                            ("https://a.com/Valentine%E2%80%99s-day", "https://a.com/Valentine"),
+                            ("https://a.com/Moore's_law", "https://a.com/Moore"),
+                            ("https://a.com/Moore’s_law", "https://a.com/Moore")):
             with self.subTest(text):
                 self.assertIn(text.rstrip(")"), citation_problem(text, {known}))
 
@@ -110,3 +116,10 @@ class ResearchTest(FlowCase):
         known = {"https://a.com", "https://a.com/x"}
         self.assertEqual(citation_problem("https://a.com/x https://a.com", known), "")
         self.assertIn("https://a.com/y", citation_problem("https://a.com/x https://a.com/y", known))
+
+    def test_confirmed_urls_joined_by_comma(self):
+        known = {"https://a.com/x", "https://b.com/long"}
+        for text in ("https://a.com/x,https://b.com/long", "https://b.com/long,https://a.com/x"):
+            with self.subTest(text):
+                self.assertEqual(citation_problem(text, known), "")
+        self.assertIn("https://c.com", citation_problem("https://a.com/x,https://c.com", known))

@@ -1,11 +1,14 @@
 """모델이 제안한 파일 작업의 검사, 실행, 되돌리기. 모든 작업은 지정한 폴더 안으로 제한한다."""
+import contextlib
 import hashlib
+import io
 import os
 import re
 import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 from .store import ActionRow
 
@@ -85,6 +88,18 @@ def _expected_hash(root: Path, row: ActionRow) -> str:
     return "" if row.op == "mkdir" else _sha256(root / row.src)
 
 
+def _create(dst: Path, source: BinaryIO) -> None:
+    """새 파일을 만든다. 끝까지 쓰지 못하면 남기지 않는다."""
+    out = dst.open("xb")  # 여기서 실패하면 다른 프로그램이 만든 파일이므로 지우지 않는다
+    try:
+        with out:
+            shutil.copyfileobj(source, out)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            dst.unlink()
+        raise
+
+
 def _run(root: Path, row: ActionRow) -> None:
     dst = root / row.dst
     if row.op == "mkdir":
@@ -94,11 +109,10 @@ def _run(root: Path, row: ActionRow) -> None:
             raise FileExistsError(f"이미 있는 이름입니다: {row.dst}")
         os.rename(root / row.src, dst)
     elif row.op == "copy":
-        with (root / row.src).open("rb") as a, dst.open("xb") as b:
-            shutil.copyfileobj(a, b)
+        with (root / row.src).open("rb") as source:
+            _create(dst, source)
     else:
-        with dst.open("xb") as f:
-            f.write(row.content.encode("utf-8"))
+        _create(dst, io.BytesIO(row.content.encode("utf-8")))
 
 
 def apply(root: Path, rows: list[ActionRow], record: Callable[..., None]) -> None:
@@ -113,6 +127,18 @@ def apply(root: Path, rows: list[ActionRow], record: Callable[..., None]) -> Non
         _run(root, row)
         row.status = "done"
         record(row.seq, status=row.status)
+
+
+def _is_partial(root: Path, row: ActionRow) -> bool:
+    """복사하거나 쓰다가 프로그램이 꺼져 앞부분만 남은 파일인지 확인한다."""
+    if row.status != "applying" or row.op not in ("copy", "write"):
+        return False
+    with ((root / row.dst).open("rb") as made,
+          (root / row.src).open("rb") if row.op == "copy" else io.BytesIO(row.content.encode("utf-8")) as source):
+        while part := made.read(1024 * 1024):
+            if source.read(len(part)) != part:
+                return False
+    return True
 
 
 def _undo_one(root: Path, row: ActionRow, trash: Path) -> str:
@@ -130,7 +156,7 @@ def _undo_one(root: Path, row: ActionRow, trash: Path) -> str:
         return ""
     if found != "file":
         return "파일이 없거나 다른 것으로 바뀌었습니다"
-    if _sha256(dst) != row.sha256:
+    if _sha256(dst) != row.sha256 and not _is_partial(root, row):
         return "그 뒤에 내용이 바뀌었습니다"
     if row.op == "move":
         if _kind(root, row.src) != "none":

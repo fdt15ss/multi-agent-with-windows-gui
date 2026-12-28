@@ -170,6 +170,7 @@ class Window(QWidget):
         self.files: list[str] = []
         self.folder: str | None = None
         self._wants_private = False
+        self._sent: tuple | None = None  # 보냈지만 아직 기록에 남지 않은 입력
         self._activity, self._since = "", 0.0
 
         self.worker = Worker(data_dir, results_dir, hermes, openclaw, ready)
@@ -532,7 +533,7 @@ class Window(QWidget):
             value = make_request(self.input.toPlainText(), self.files, self.folder, self.private.isChecked())
         except InputError as e:
             return self.notice.setText(str(e))
-        self._sending = True
+        self._sent = self.input.toPlainText(), list(self.files), self.folder, self._wants_private
         self._start("run", value)
 
     def resume(self) -> None:
@@ -557,15 +558,24 @@ class Window(QWidget):
         self.worker.start(kind, value)
 
     def _on_started(self, rid: str) -> None:
-        if getattr(self, "_sending", False):  # 기록에 남은 뒤에만 입력을 비운다
-            self.input.clear()
-            self.files, self.folder, self._wants_private = [], None, False
-            self._show_attachments()
-        self._sending = False
+        if self._sent:
+            self._clear_sent(*self._sent)
+        self._sent = None
         self.send_button.setText("처리 중…")
         self.shown = rid
         self._on_said("시작합니다")
         self.clock.start()
+
+    def _clear_sent(self, text: str, files: list[str], folder: str | None, private: bool) -> None:
+        """기록에 남은 입력만 비운다. 서버를 확인하는 동안 새로 쓰거나 넣은 것은 다음 의뢰를 위해 남긴다."""
+        if self.input.toPlainText() == text:
+            self.input.clear()
+            if self._wants_private == private:
+                self._wants_private = False
+        self.files = [f for f in self.files if f not in files]
+        if self.folder == folder:
+            self.folder = None
+        self._show_attachments()
 
     def _on_said(self, message: str) -> None:
         self._activity, self._since = printable(message.strip(), keep="\n\t"), time.monotonic()
@@ -584,7 +594,7 @@ class Window(QWidget):
         self.activity.setText(self._activity + (f"  ({seconds}초)" if seconds >= 3 else ""))
 
     def _on_finished(self, problem: str) -> None:
-        self._sending = False
+        self._sent = None
         self.clock.stop()
         self.send_button.setEnabled(True)
         self.send_button.setText("보내기")
